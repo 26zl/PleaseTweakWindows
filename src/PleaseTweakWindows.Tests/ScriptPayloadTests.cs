@@ -89,6 +89,18 @@ public class ScriptPayloadTests
     }
 
     [Fact]
+    public void TlsCipherOverrides_BypassTheRegistryProvider()
+    {
+        var apply = FunctionBody(ReadEmbedded("Network Security/network-security.ps1"), "Set-TlsHardening");
+        var revert = FunctionBody(ReadEmbedded("Network Security/revert-network-security.ps1"), "Restore-TlsHardening");
+
+        apply.Should().NotContain(@"SCHANNEL\Ciphers\$cipher",
+            "the registry provider writes 'RC4 128/128' to a nested 'RC4 128\\128' key that SCHANNEL never reads");
+        apply.Should().Contain("Set-SchannelCipherDisabled -Name $cipher");
+        revert.Should().Contain("Remove-SchannelCipherOverride -Name $cipher");
+    }
+
+    [Fact]
     public void RegistryDefaults_NeverDeletesWholeKeys()
     {
         ReadEmbedded("Performance/regs/Registry-Defaults.reg")

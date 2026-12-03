@@ -62,12 +62,39 @@ function Restore-FirewallBaseline {
     Write-PTWLog "Reverted Firewall baseline policy overrides (where present)" "SUCCESS"
 }
 
+# SCHANNEL cipher names such as 'RC4 128/128' contain '/', which the PowerShell registry provider
+# treats as a path separator, so these values are removed through the .NET registry API.
+function Remove-SchannelCipherOverride {
+    [CmdletBinding(SupportsShouldProcess=$true)]
+    param([Parameter(Mandatory)][string]$Name)
+    $keyPath = "SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\$Name"
+    if (-not $PSCmdlet.ShouldProcess("HKLM:\$keyPath\Enabled", "Remove registry value")) { return }
+    Write-PTWDetail "REMOVE value HKLM:\$keyPath\Enabled"
+    try {
+        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($keyPath, $true)
+        if ($null -eq $key) {
+            Write-PTWDetail "  SKIP (key not found - already default)"
+            return
+        }
+        try {
+            $key.DeleteValue('Enabled', $false)
+        } finally {
+            $key.Close()
+        }
+        Write-PTWDetail "  OK"
+    } catch {
+        $script:PTWErrorCount++
+        Write-PTWDetail "  FAILED: $($_.Exception.Message)" "ERROR"
+        Write-Warning "Failed to remove HKLM:\$keyPath\Enabled: $($_.Exception.Message)"
+    }
+}
+
 function Restore-TlsHardening {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("SCHANNEL/.NET", "Revert TLS hardening registry overrides")) { return }
 
-    # Core SCHANNEL overrides set by security.ps1
+    # Core SCHANNEL overrides set by network-security.ps1
     $toRemove = @(
         @{ Path='HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\KeyExchangeAlgorithms\Diffie-Hellman'; Names=@('ServerMinKeyBitLength','ClientMinKeyBitLength') },
         @{ Path='HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\KeyExchangeAlgorithms\PKCS'; Names=@('ServerMinKeyBitLength','ClientMinKeyBitLength') },
@@ -97,9 +124,11 @@ function Restore-TlsHardening {
         }
     }
 
-    # Cipher/hash overrides: remove Enabled value (security.ps1 created these keys for weak ciphers/hashes).
+    # Cipher/hash overrides: remove Enabled value (network-security.ps1 created these keys for weak ciphers/hashes).
     $cipherBase = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers'
     foreach ($cipher in @('RC2 40/128','RC2 56/128','RC2 128/128','RC4 128/128','RC4 64/128','RC4 56/128','RC4 40/128','DES 56/56','Triple DES 168','Triple DES 168/168','NULL')) {
+        Remove-SchannelCipherOverride -Name $cipher
+        # Earlier releases wrote these through the provider into nested keys such as 'RC4 128\128', which this path reaches.
         Remove-RegValueSafe -Path "$cipherBase\$cipher" -Name 'Enabled'
     }
 
