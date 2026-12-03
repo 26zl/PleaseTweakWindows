@@ -554,7 +554,7 @@ function Set-RdpNla {
     Set-RegDword -Path $rdp -Name 'UserAuthentication' -Value 1
     Set-RegDword -Path $rdp -Name 'SecurityLayer' -Value 2
     Set-RegDword -Path $rdp -Name 'MinEncryptionLevel' -Value 3
-    # Group Policy path (Terminal Services) that STIG WN11-CC-000280 and CIS scanners read.
+    # Group Policy path (Terminal Services) that STIG WN11-CC-000290 and CIS scanners read.
     $rdpPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
     Set-RegDword -Path $rdpPolicy -Name 'UserAuthentication' -Value 1
     Set-RegDword -Path $rdpPolicy -Name 'SecurityLayer' -Value 2
