@@ -71,6 +71,14 @@ public class ScriptPayloadTests
     }
 
     [Fact]
+    public void HvciRunningCheck_ReturnsOnlyABoolean()
+    {
+        FunctionBody(ReadEmbedded("Device Guard/device-guard.ps1"), "Test-HvciRunning")
+            .Should().NotContain("Write-Output",
+                "output written inside the check joins its result, and a two-item array passes the gate before the UEFI lock and Secure Launch");
+    }
+
+    [Fact]
     public void RegistryDefaults_NeverDeletesWholeKeys()
     {
         ReadEmbedded("Performance/regs/Registry-Defaults.reg")

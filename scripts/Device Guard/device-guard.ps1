@@ -151,7 +151,7 @@ function Test-HvciRunning {
             -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction Stop
         return @($deviceGuard.SecurityServicesRunning) -contains 2
     } catch {
-        Write-Output "[-] ERROR: Could not verify the running Memory Integrity state: $($_.Exception.Message)"
+        Write-Warning "Could not verify the running Memory Integrity state: $($_.Exception.Message)"
         return $false
     }
 }
