@@ -129,7 +129,7 @@ workflow and are also unsigned; verify them against the published `SHA256SUMS.tx
 
 ## Logging & Privacy
 
-PleaseTweakWindows sends **no telemetry** off-device. It writes local logs under `%LOCALAPPDATA%\PleaseTweakWindows\logs` (with a temp-folder fallback) so failed tweaks are diagnosable. Use **Open Logs Folder** in the output panel to review or delete them.
+PleaseTweakWindows sends **no telemetry** off-device. It writes local logs under `%PROGRAMDATA%\PleaseTweakWindows\logs` so failed tweaks are diagnosable. Only administrators and SYSTEM can change that folder; the signed-in user can read it. Use **Open Logs Folder** in the output panel to review the logs; deleting them needs administrator rights. A logs folder there that another account could change, such as one the Debloat script of an earlier release created, is renamed to `logs.<date-time>` and replaced. Started without administrator rights, the app only reports that it needs them, and logs that under `%LOCALAPPDATA%\PleaseTweakWindows\logs`.
 
 - App logs roll daily and are pruned automatically (≈14 days; error logs ≈30).
 - A local activity log records script name, action ID, exit code, and duration.

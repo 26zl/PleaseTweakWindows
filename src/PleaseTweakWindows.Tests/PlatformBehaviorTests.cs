@@ -10,14 +10,17 @@ namespace PleaseTweakWindows.Tests;
 public class PlatformBehaviorTests
 {
     [Fact]
-    public void LogsDirectory_IsRedirectedAwayFromLocalAppDataDuringTests()
+    public void LogsDirectory_IsRedirectedToATempFolderDuringTests()
     {
         var logs = AppPaths.GetLogsDirectory();
         var userFolder = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppPaths.ProductName);
+        var machineFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), AppPaths.ProductName);
 
         logs.Should().StartWith(Path.GetTempPath());
         logs.Should().NotStartWith(userFolder);
+        logs.Should().NotStartWith(machineFolder);
         Directory.Exists(logs).Should().BeTrue();
     }
 

@@ -50,6 +50,13 @@ the CycloneDX SBOM of each version are published on the
   like `RC4 128\128`. Restore Default removes the values from both.
 - Registry backup pruning deletes only backup files, and skips a backup folder that is a junction
   or symbolic link, so the elevated scripts cannot be steered into deleting other files.
+- The app keeps its logs in `%PROGRAMDATA%\PleaseTweakWindows\logs`, which only administrators and
+  SYSTEM can change and the signed-in user can read, instead of `%LOCALAPPDATA%` or `%TEMP%`, where
+  a process without elevation could put a file or a junction in place first and steer the elevated
+  writes. The scripts' detail logs, transcripts and registry snapshots move with it. A junction
+  there is refused, and a logs folder that another account could change is renamed to
+  `logs.<date-time>`. The update-check preferences move too, so a dismissed update is offered once
+  more. The old `%LOCALAPPDATA%\PleaseTweakWindows\logs` folder is left alone and can be deleted.
 - App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17

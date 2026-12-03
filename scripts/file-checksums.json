@@ -1,7 +1,7 @@
 {
-  "comment": "SHA256 checksums for scripts and downloaded files. Updated: 2026-12-03",
+  "comment": "SHA256 checksums for scripts and downloaded files. Updated: 2026-12-04",
   "scripts": {
-    "CommonFunctions.ps1": "A8F257F1DC940C6FDD668A58FF1F8FA78FBD79D3300DB3675D5D0C127EAD360E",
+    "CommonFunctions.ps1": "91764D9F25A35A53C2741E7585EC34EC5CC3C73399255A0079BD1574AE465299",
     "Gaming optimizations/Gaming-Optimizations.ps1": "80E2DF167451D027D9A4A03BDD7FD54CA8B3E35F64FA541041D4CEDED16ED8DE",
     "Performance/performance.ps1": "5220302CEB0CE04385CA676C2DBDACE6CBA758E94DDAEBF1162430067A3C3830",
     "Network optimizations/Network-Optimizations.ps1": "6C5B275347407527DA86105AD465D2083EB745A16DF07D4B79BDFA127E425345",
