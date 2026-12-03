@@ -79,6 +79,16 @@ public class ScriptPayloadTests
     }
 
     [Fact]
+    public void ComplianceRoutes_AreJudgedByTheChildExitCode()
+    {
+        var script = ReadEmbedded("Compliance/compliance-baselines.ps1");
+
+        script.Should().NotContain("if (Invoke-ProfileRoute",
+            "the route's output becomes part of the function result, so a failed route would count as applied or reverted");
+        FunctionBody(script, "Invoke-ProfileRoute").Should().Contain("$script:RouteSucceeded = $true");
+    }
+
+    [Fact]
     public void RegistryDefaults_NeverDeletesWholeKeys()
     {
         ReadEmbedded("Performance/regs/Registry-Defaults.reg")

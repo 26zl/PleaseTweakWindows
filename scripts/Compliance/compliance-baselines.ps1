@@ -120,6 +120,8 @@ function Invoke-ProfileRoute {
         [Parameter(Mandatory)][ValidateSet('Apply','Revert')][string]$Direction
     )
 
+    # The child's output streams through this function, so the result goes in a flag rather than the return value.
+    $script:RouteSucceeded = $false
     $relativeScript = if ($Direction -eq 'Apply') { [string]$Route.ApplyScript } else { [string]$Route.RevertScript }
     $routeAction = if ($Direction -eq 'Apply') { [string]$Route.ApplyAction } else { [string]$Route.RevertAction }
     if ($routeAction -notmatch $actionPattern) {
@@ -133,9 +135,9 @@ function Invoke-ProfileRoute {
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         Write-PTWError "$Direction failed for $routeAction (exit $exitCode)."
-        return $false
+        return
     }
-    return $true
+    $script:RouteSucceeded = $true
 }
 
 function Get-ProfileRouteKey {
@@ -184,7 +186,8 @@ if ($operation -eq 'Apply') {
         # Restore will pessimistically run its idempotent revert instead of losing track of it.
         $state.Completed = @($state.Completed) + $routes[$index]
         Save-ComplianceState -State $state
-        if (Invoke-ProfileRoute -Route $routes[$index] -Direction Apply) {
+        Invoke-ProfileRoute -Route $routes[$index] -Direction Apply
+        if ($script:RouteSucceeded) {
             continue
         }
 
@@ -193,7 +196,8 @@ if ($operation -eq 'Apply') {
         $reverseRoutes = @($state.Completed)
         [array]::Reverse($reverseRoutes)
         foreach ($completedRoute in $reverseRoutes) {
-            if (Invoke-ProfileRoute -Route $completedRoute -Direction Revert) {
+            Invoke-ProfileRoute -Route $completedRoute -Direction Revert
+            if ($script:RouteSucceeded) {
                 $completedKey = Get-ProfileRouteKey -Route $completedRoute
                 $remaining = @($remaining | Where-Object { (Get-ProfileRouteKey -Route $_) -ne $completedKey })
             }
@@ -232,7 +236,8 @@ $remaining = @($existingState.Completed)
 $reverseRoutes = @($existingState.Completed)
 [array]::Reverse($reverseRoutes)
 foreach ($completedRoute in $reverseRoutes) {
-    if (Invoke-ProfileRoute -Route $completedRoute -Direction Revert) {
+    Invoke-ProfileRoute -Route $completedRoute -Direction Revert
+    if ($script:RouteSucceeded) {
         $completedKey = Get-ProfileRouteKey -Route $completedRoute
         $remaining = @($remaining | Where-Object { (Get-ProfileRouteKey -Route $_) -ne $completedKey })
         if ($remaining.Count -gt 0) {
