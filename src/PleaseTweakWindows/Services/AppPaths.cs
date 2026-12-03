@@ -16,8 +16,8 @@ internal static class AppPaths
     // The application itself never sets this.
     internal static string? LogsDirectoryOverride { get; set; }
 
-    // Where a logs folder that other accounts could change was moved, so the app can report it once logging runs.
-    internal static string? SetAsideLogsDirectory { get; private set; }
+    // Where the last entry that another account could change was moved, so the app can report it once logging runs.
+    internal static string? SetAsidePath { get; private set; }
 
     public static string GetLogsDirectory()
     {
@@ -44,23 +44,10 @@ internal static class AppPaths
 
         lock (ProtectedDirectoryLock)
         {
-            var commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-            if (string.IsNullOrWhiteSpace(commonAppData))
-                throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
-
-            // Lock down the product directory (owner + admin/SYSTEM-only ACL) before creating state inside it.
-            var productDirectory = Path.Combine(commonAppData, ProductName);
-            EnsureRealDirectory(productDirectory);
-            RestrictDirectory(productDirectory);
-
-            var stateDirectory = Path.Combine(productDirectory, "state");
-            EnsureRealDirectory(stateDirectory);
-            RestrictDirectory(stateDirectory);
-
-            // Re-verify no reparse point appeared during the create/restrict window; fail closed.
-            EnsureRealDirectory(productDirectory);
-            EnsureRealDirectory(stateDirectory);
-            return stateDirectory;
+            var productDirectory = GetProductDirectory(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+            // The elevated scripts read rollback state back from here, so a folder another account owns is not reused.
+            return GetAdminOnlyDirectory(Path.Combine(productDirectory, "state"), OnlyAdministratorsCanReplace, reader: null);
         }
     }
 
@@ -80,6 +67,10 @@ internal static class AppPaths
         }
         return true;
     }
+
+    // True when Administrators or SYSTEM own the folder and no other account may rename, empty or re-permission it.
+    internal static bool OnlyAdministratorsCanReplace(DirectorySecurity security) =>
+        IsOwnedByAdministratorsOrSystem(security) && !LetsOthersRemoveEntries(security);
 
     // True when another account may delete or rename entries in the folder, or change the folder itself.
     internal static bool LetsOthersRemoveEntries(DirectorySecurity security)
@@ -130,55 +121,77 @@ internal static class AppPaths
     // The elevated app and its scripts write here, so no other account may plant a file or a link in it.
     internal static string GetProtectedLogsDirectory(string commonAppData)
     {
-        if (string.IsNullOrWhiteSpace(commonAppData))
-            throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
-
-        var productDirectory = Path.Combine(commonAppData, ProductName);
-        if (!IsRealDirectory(productDirectory))
-            CreateAdminOnlySecurity(reader: null).CreateDirectory(productDirectory);
-        // Scripts run on their own may have created it with the ProgramData ACL, which lets users add entries but not remove them.
-        if (!HasSecurity(productDirectory, s => IsOwnedByAdministratorsOrSystem(s) && !LetsOthersRemoveEntries(s)))
-            throw new InvalidOperationException(
-                $"Refusing to keep logs in {productDirectory}: an account other than Administrators or SYSTEM owns it or may delete entries in it.");
-
-        var logsDirectory = Path.Combine(productDirectory, "logs");
-        if (IsRealDirectory(logsDirectory) && !HasSecurity(logsDirectory, IsAdminOnly))
-        {
-            // A folder this code did not create, such as one from a Debloat run, keeps its files but is no longer written to.
-            var setAside = Path.Combine(productDirectory,
-                "logs." + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture));
-            Directory.Move(logsDirectory, setAside);
-            SetAsideLogsDirectory = setAside;
-        }
-
-        if (!IsRealDirectory(logsDirectory))
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            // Read access for the signed-in user lets Explorer, which runs without elevation, open the folder.
-            CreateAdminOnlySecurity(identity.User).CreateDirectory(logsDirectory);
-        }
-
-        // Creation succeeds without a word when the folder appeared in the meantime, so check what is there now.
-        if (!HasSecurity(logsDirectory, IsAdminOnly))
-            throw new InvalidOperationException(
-                $"Refusing to use {logsDirectory}: an account other than Administrators or SYSTEM created it or may change it.");
-        return logsDirectory;
+        var productDirectory = GetProductDirectory(commonAppData);
+        using var identity = WindowsIdentity.GetCurrent();
+        // A logs folder this code did not create, such as one from a Debloat run, may hold entries another account
+        // planted, so it is set aside instead of locked in place. The signed-in user may read the new one, so that
+        // Explorer, which runs without elevation, can open it.
+        return GetAdminOnlyDirectory(Path.Combine(productDirectory, "logs"), IsAdminOnly, identity.User);
     }
 
-    // False when nothing is there; a reparse point is refused, so nothing is read or written through a link.
+    // Scripts run on their own create this folder with the ProgramData ACL, which lets users add entries but not remove them.
+    private static string GetProductDirectory(string commonAppData)
+    {
+        if (string.IsNullOrWhiteSpace(commonAppData))
+            throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
+        return GetAdminOnlyDirectory(Path.Combine(commonAppData, ProductName), OnlyAdministratorsCanReplace, reader: null);
+    }
+
+    // Whatever is at path and fails keep, such as a link, a file or a folder another account owns, is renamed aside
+    // rather than refused, so that another account cannot keep the app from starting by creating it first.
+    private static string GetAdminOnlyDirectory(string path, Func<DirectorySecurity, bool> keep, SecurityIdentifier? reader)
+    {
+        if (!HasSecurity(path, keep))
+        {
+            if (Path.Exists(path))
+                SetAsidePath = MoveAside(path);
+            CreateAdminOnlySecurity(reader).CreateDirectory(path);
+        }
+        else if (!HasSecurity(path, IsAdminOnly))
+        {
+            // No other account can rename or replace a folder that passed keep, so the new ACL lands on that folder.
+            RestrictDirectory(path);
+        }
+
+        // Creation succeeds without a word when something appeared in the meantime, so check what is there now.
+        if (!HasSecurity(path, IsAdminOnly))
+            throw new InvalidOperationException(
+                $"Refusing to use {path}: an account other than Administrators or SYSTEM replaced it or may change it.");
+        return path;
+    }
+
+    private static string MoveAside(string path)
+    {
+        // The random part keeps another account from blocking the rename by creating the new name first.
+        var setAside = path + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) +
+            "-" + Guid.NewGuid().ToString("N");
+        // Directory.Move renames a file or a link itself and leaves the target of a link alone.
+        Directory.Move(path, setAside);
+        return setAside;
+    }
+
+    // A folder, not a file or a link, so nothing is read or changed through a link.
     private static bool IsRealDirectory(string path)
     {
         var directory = new DirectoryInfo(path);
-        if (!directory.Exists)
-            return false;
-        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException($"Refusing to use a reparse point for logs: {path}");
-        return true;
+        return directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) == 0;
     }
 
     // Reading the ACL follows a link that replaced the folder after the first check, so the check runs again afterwards.
-    private static bool HasSecurity(string path, Func<DirectorySecurity, bool> test) =>
-        IsRealDirectory(path) && test(new DirectoryInfo(path).GetAccessControl()) && IsRealDirectory(path);
+    private static bool HasSecurity(string path, Func<DirectorySecurity, bool> test)
+    {
+        if (!IsRealDirectory(path))
+            return false;
+        try
+        {
+            return test(new DirectoryInfo(path).GetAccessControl()) && IsRealDirectory(path);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // This app never sets an ACL that keeps Administrators from reading it.
+            return false;
+        }
+    }
 
     private static bool IsOwnedByAdministratorsOrSystem(DirectorySecurity security) =>
         security.GetOwner(typeof(SecurityIdentifier)) is { } owner && IsAdministratorsOrSystem(owner);
@@ -207,14 +220,6 @@ internal static class AppPaths
                 reader, FileSystemRights.ReadAndExecute, inheritance,
                 PropagationFlags.None, AccessControlType.Allow));
         return security;
-    }
-
-    private static void EnsureRealDirectory(string path)
-    {
-        Directory.CreateDirectory(path);
-        var directory = new DirectoryInfo(path);
-        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException($"Refusing to use a reparse point for protected state: {path}");
     }
 
     private static void RestrictDirectory(string path) =>

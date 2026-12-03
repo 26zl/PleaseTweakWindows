@@ -157,8 +157,8 @@ public partial class App : Application
             .CreateLogger();
 
         Log.Information("Starting PleaseTweakWindows UI. Logs: {LogDir}", logDir);
-        if (AppPaths.SetAsideLogsDirectory is { } setAside)
-            Log.Warning("Moved the previous logs folder, which other accounts could change, to {SetAside}", setAside);
+        if (AppPaths.SetAsidePath is { } setAside)
+            Log.Warning("Moved an entry that other accounts could change to {SetAside} and created an admin-only folder in its place", setAside);
     }
 
     private static void ConfigureServices(IServiceCollection services)

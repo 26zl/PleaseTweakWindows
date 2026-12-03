@@ -53,10 +53,15 @@ the CycloneDX SBOM of each version are published on the
 - The app keeps its logs in `%PROGRAMDATA%\PleaseTweakWindows\logs`, which only administrators and
   SYSTEM can change and the signed-in user can read, instead of `%LOCALAPPDATA%` or `%TEMP%`, where
   a process without elevation could put a file or a junction in place first and steer the elevated
-  writes. The scripts' detail logs, transcripts and registry snapshots move with it. A junction
-  there is refused, and a logs folder that another account could change is renamed to
-  `logs.<date-time>`. The update-check preferences move too, so a dismissed update is offered once
-  more. The old `%LOCALAPPDATA%\PleaseTweakWindows\logs` folder is left alone and can be deleted.
+  writes. The scripts' detail logs, transcripts and registry snapshots move with it. The update-check
+  preferences move too, so a dismissed update is offered once more. The old
+  `%LOCALAPPDATA%\PleaseTweakWindows\logs` folder is left alone and can be deleted.
+- A link, a file or a folder that a standard user put at `%PROGRAMDATA%\PleaseTweakWindows`, its
+  `logs` or its `state` folder before the first elevated run is renamed with a `.<date-time>-<id>`
+  suffix and replaced by an admin-only folder. A junction there used to stop every tweak, and a
+  folder the user created was locked down in place with the files they had put in it, which the
+  elevated scripts read back as rollback state. A logs folder this app did not create is renamed the
+  same way.
 - App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17
