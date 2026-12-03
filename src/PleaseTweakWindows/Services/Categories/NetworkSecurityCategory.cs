@@ -30,7 +30,7 @@ public sealed partial class TweakRegistry
             },
             new SubTweak("Harden TLS/Cryptography", SubTweakType.Toggle,
                 "tls-hardening", "tls-hardening-revert",
-                "Disable TLS 1.0/1.1 and weak ciphers, enforce modern cryptography (may break legacy apps; disabling SHA-1 can break TLS to old appliances)")
+                "Disable TLS 1.0/1.1 and weak ciphers, enforce modern cryptography (may break legacy apps and TLS to old appliances)")
             {
                 Risk = SubTweakRisk.High,
                 Warning =
