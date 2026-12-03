@@ -15,15 +15,17 @@ the CycloneDX SBOM of each version are published on the
 ### Changed
 
 - Microsoft.Extensions.DependencyInjection, Microsoft.Extensions.Logging and
-  Microsoft.Extensions.Logging.Abstractions 10.0.10 → 10.0.13 (app and test project).
-- Test tooling: xunit.v3 3.2.2 → 4.0.2, xunit.runner.visualstudio 3.1.5 → 4.0.1,
-  Microsoft.NET.Test.Sdk 18.8.1 → 18.11.0, Moq 4.20.72 → 4.21.0; coverage is collected with
+  Microsoft.Extensions.Logging.Abstractions 10.0.10 → 11.0.0 (app and test project).
+- Serilog 4.4.0 → 4.4.1 and Serilog.Extensions.Logging 10.0.0 → 11.0.0.
+- Test tooling: xunit.v3 3.2.2 → 4.0.3, xunit.runner.visualstudio 3.1.5 → 4.0.1,
+  Microsoft.NET.Test.Sdk 18.8.1 → 18.12.0, Moq 4.20.72 → 4.21.0; coverage is collected with
   coverlet.MTP 10.1.0 (was coverlet.collector 10.0.1) for the Microsoft.Testing.Platform runner.
 - CI actions: actions/checkout 7.0.0 → 7.0.1, actions/upload-artifact 7.0.1 → 7.0.2,
-  actions/download-artifact 8.0.1 → 8.0.2, step-security/harden-runner 2.20.0 → 2.22.3,
-  softprops/action-gh-release 3.0.2 → 3.0.3.
+  actions/download-artifact 8.0.1 → 8.0.2, step-security/harden-runner 2.20.0 → 2.22.4,
+  softprops/action-gh-release 3.0.2 → 3.0.4.
 - Both `packages.lock.json` files are regenerated with `dotnet restore --force-evaluate` after the
-  package bumps so the locked-mode restore in CI passes.
+  package bumps so the locked-mode restore in CI passes. A package that only the app references
+  needs this by hand: Dependabot updates the app's lock file but not the test project's.
 - UAC "Never notify" is excluded from Run All, and the Debloat/Performance registry batches no
   longer disable Windows Update, security, VPN, camera frame-server, Windows Hello enrollment or
   Web Threat Defense services (#48).
@@ -39,6 +41,16 @@ the CycloneDX SBOM of each version are published on the
   cannot lock out the only administrator; it is also excluded from Run All (#47).
 - Script checksum manifest regenerated after the security fixes so the CI checksum gate and the
   runtime checksum verification pass again (#49).
+- The Memory Integrity UEFI lock and System Guard Secure Launch stop when the running Memory
+  Integrity state cannot be read; the error text used to turn the failed check into a pass.
+- STIG and CIS baselines judge each route by its exit code: a failed route no longer counts as
+  applied, a failed restore step stays recorded for a retry, and the route output is shown.
+- TLS hardening writes the RC2, RC4 and DES overrides to the cipher keys SCHANNEL reads, such as
+  `Ciphers\RC4 128/128`; the PowerShell registry provider had split those names into nested keys
+  like `RC4 128\128`. Restore Default removes the values from both.
+- Registry backup pruning deletes only backup files, and skips a backup folder that is a junction
+  or symbolic link, so the elevated scripts cannot be steered into deleting other files.
+- App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17
 
