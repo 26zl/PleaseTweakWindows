@@ -64,11 +64,7 @@ public class AppPathsTests
     [Fact]
     public void OthersMayOnlyRead_AcceptsADebloatResetFolderButNotAFileAnotherAccountOwnsOrMayChange()
     {
-        // What Debloat's icacls /reset /T leaves: inherited, not protected, and Users may read.
-        var debloatReset = Acl(Administrators, isProtected: false,
-            (Administrators, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
-            (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
-            (Users, FileSystemRights.ReadAndExecute, FoldersAndFiles, PropagationFlags.None));
+        var debloatReset = DebloatResetAcl();
         AppPaths.OthersMayOnlyRead(debloatReset).Should().BeTrue();
         AppPaths.IsAdminOnly(debloatReset).Should().BeFalse();
 
@@ -115,7 +111,7 @@ public class AppPathsTests
     }
 
     [Fact]
-    public void ProtectedLogsDirectory_SetsAsideALogsFolderItDidNotCreate()
+    public void ProtectedLogsDirectory_SetsAsideALogsFolderOthersMayAddEntriesTo()
     {
         SkipUnlessElevated();
         var root = CreateRoot();
@@ -123,8 +119,11 @@ public class AppPathsTests
         {
             var logs = AppPaths.GetProtectedLogsDirectory(root);
             Directory.Delete(logs);
-            // Created the way the Debloat script does it: the ACL is inherited, not protected.
-            Directory.CreateDirectory(logs);
+            // Users may add entries, as they may to the logs folder of a Debloat run before the product folder is locked.
+            Acl(Administrators, isProtected: false,
+                    (Users, FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories,
+                        InheritanceFlags.ContainerInherit, PropagationFlags.None))
+                .CreateDirectory(logs);
             File.WriteAllText(Path.Combine(logs, "bloatware-removed-20260101-000000.json"), "[]");
 
             AppPaths.GetProtectedLogsDirectory(root).Should().Be(logs);
@@ -134,6 +133,35 @@ public class AppPathsTests
             AppPaths.SetAsidePath.Should().MatchRegex(@"\\logs" + SetAsideSuffix);
             File.Exists(Path.Combine(AppPaths.SetAsidePath!, "bloatware-removed-20260101-000000.json"))
                 .Should().BeTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ProtectedLogsDirectory_LocksALogsFolderDebloatResetInPlaceWhileALogIsOpen()
+    {
+        SkipUnlessElevated();
+        var root = CreateRoot();
+        try
+        {
+            var logs = AppPaths.GetProtectedLogsDirectory(root);
+            var log = new FileInfo(Path.Combine(logs, "ptw-20260101.log"));
+            File.WriteAllText(log.FullName, "");
+            SetOwner(log, Administrators);
+            new DirectoryInfo(logs).SetAccessControl(DebloatResetAcl());
+
+            // Opened the way the app's file sink keeps today's log open.
+            using (new FileStream(log.FullName, FileMode.Append, FileAccess.Write, FileShare.Read))
+            {
+                AppPaths.GetProtectedLogsDirectory(root).Should().Be(logs);
+            }
+
+            IsAdminOnly(logs).Should().BeTrue();
+            File.Exists(log.FullName).Should().BeTrue();
+            Directory.GetDirectories(Path.Combine(root, AppPaths.ProductName)).Should().Equal(logs);
         }
         finally
         {
@@ -216,19 +244,71 @@ public class AppPathsTests
         try
         {
             var product = Path.Combine(root, AppPaths.ProductName);
-            Acl(Administrators, isProtected: true,
+            UnlockedProductAcl().CreateDirectory(product);
+            var kept = new FileInfo(Path.Combine(product, "kept.txt"));
+            File.WriteAllText(kept.FullName, "");
+            SetOwner(kept, Administrators);
+            // What system-security.ps1 leaves: an admin-only folder of transcripts.
+            var transcripts = Acl(Administrators, isProtected: true,
                     (Administrators, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
-                    (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
-                    (Users, FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories,
-                        InheritanceFlags.ContainerInherit, PropagationFlags.None))
-                .CreateDirectory(product);
-            File.WriteAllText(Path.Combine(product, "kept.txt"), "");
+                    (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None))
+                .CreateDirectory(Path.Combine(product, "PSTranscripts")).FullName;
+            var transcript = new FileInfo(Path.Combine(transcripts, "PowerShell_transcript.txt"));
+            File.WriteAllText(transcript.FullName, "");
+            SetOwner(transcript, Administrators);
+            var transcriptsAcl = Sddl(transcripts);
+            // What the Debloat script leaves when run on its own: a logs folder that inherits the right to add entries.
+            var logs = Directory.CreateDirectory(Path.Combine(product, "logs"));
+            SetOwner(logs, Administrators);
+            var removedApps = new FileInfo(Path.Combine(logs.FullName, "bloatware-removed-20260101-000000.json"));
+            File.WriteAllText(removedApps.FullName, "[]");
+            SetOwner(removedApps, Administrators);
 
-            AppPaths.GetProtectedLogsDirectory(root);
+            AppPaths.GetProtectedLogsDirectory(root).Should().Be(logs.FullName);
 
             IsAdminOnly(product).Should().BeTrue();
-            File.Exists(Path.Combine(product, "kept.txt")).Should().BeTrue();
+            IsAdminOnly(logs.FullName).Should().BeTrue();
+            File.Exists(kept.FullName).Should().BeTrue();
+            File.Exists(transcript.FullName).Should().BeTrue();
+            File.Exists(removedApps.FullName).Should().BeTrue();
+            Sddl(transcripts).Should().Be(transcriptsAcl);
             Directory.GetDirectories(root).Should().Equal(product);
+            Directory.GetDirectories(product).Should().BeEquivalentTo(logs.FullName, transcripts);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ProtectedLogsDirectory_SetsAsideAProductFolderHoldingWhatAnotherAccountAdded()
+    {
+        SkipUnlessElevated();
+        var root = CreateRoot();
+        try
+        {
+            var product = Path.Combine(root, AppPaths.ProductName);
+            var elsewhere = Directory.CreateDirectory(Path.Combine(root, "elsewhere")).FullName;
+            var elsewhereAcl = Sddl(elsewhere);
+
+            // Debloat's SYSTEM task runs what is in Scripts; here another account created that folder.
+            UnlockedProductAcl().CreateDirectory(product);
+            SetOwner(Directory.CreateDirectory(Path.Combine(product, "Scripts")), AnotherAccount());
+            ExpectProductSetAside(root, "Scripts");
+
+            // A link, also one inside logs, which otherwise gets its own checks.
+            foreach (var link in new[] { "Scripts", Path.Combine("logs", "registry-backups") })
+            {
+                Directory.Delete(product, recursive: true);
+                UnlockedProductAcl().CreateDirectory(product);
+                Directory.CreateDirectory(Path.Combine(product, "logs"));
+                CreateLinkOrSkip(Path.Combine(product, link), elsewhere);
+                ExpectProductSetAside(root, link);
+            }
+
+            Directory.EnumerateFileSystemEntries(elsewhere).Should().BeEmpty();
+            Sddl(elsewhere).Should().Be(elsewhereAcl);
         }
         finally
         {
@@ -287,14 +367,8 @@ public class AppPathsTests
             var state = AppPaths.GetProtectedStateDirectory(root);
             var record = new FileInfo(Path.Combine(state, "device-guard-lsa-protection.json"));
             File.WriteAllText(record.FullName, "{}");
-            var recordSecurity = record.GetAccessControl();
-            recordSecurity.SetOwner(Administrators);
-            record.SetAccessControl(recordSecurity);
-            // What Debloat's icacls /reset /T leaves: inherited, not protected, and Users may read.
-            new DirectoryInfo(state).SetAccessControl(Acl(Administrators, isProtected: false,
-                (Administrators, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
-                (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
-                (Users, FileSystemRights.ReadAndExecute, FoldersAndFiles, PropagationFlags.None)));
+            SetOwner(record, Administrators);
+            new DirectoryInfo(state).SetAccessControl(DebloatResetAcl());
 
             AppPaths.GetProtectedStateDirectory(root).Should().Be(state);
 
@@ -327,6 +401,44 @@ public class AppPathsTests
     private static string CreateRoot() =>
         Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"ptw-programdata-{Guid.NewGuid():N}")).FullName;
 
+    // An elevated test may make its own account the owner of an entry, but not Users.
+    private static SecurityIdentifier AnotherAccount()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        Assert.SkipWhen(identity.User!.IsWellKnown(WellKnownSidType.LocalSystemSid),
+            "The test account is SYSTEM, which counts as an administrator.");
+        return identity.User;
+    }
+
+    // The default owner of what an elevated process creates depends on a security policy, so tests set it.
+    private static void SetOwner(FileSystemInfo entry, SecurityIdentifier owner)
+    {
+        if (entry is DirectoryInfo directory)
+        {
+            var security = directory.GetAccessControl();
+            security.SetOwner(owner);
+            directory.SetAccessControl(security);
+        }
+        else
+        {
+            var file = (FileInfo)entry;
+            var security = file.GetAccessControl();
+            security.SetOwner(owner);
+            file.SetAccessControl(security);
+        }
+    }
+
+    // The product folder was renamed aside with entry in it, and the new admin-only one holds only the logs folder.
+    private static void ExpectProductSetAside(string root, string entry)
+    {
+        var product = Path.Combine(root, AppPaths.ProductName);
+        AppPaths.GetProtectedLogsDirectory(root).Should().Be(Path.Combine(product, "logs"));
+        IsAdminOnly(product).Should().BeTrue();
+        Directory.EnumerateFileSystemEntries(product).Should().Equal(Path.Combine(product, "logs"));
+        AppPaths.SetAsidePath.Should().MatchRegex(@"\\" + AppPaths.ProductName + SetAsideSuffix);
+        Path.Exists(Path.Combine(AppPaths.SetAsidePath!, entry)).Should().BeTrue();
+    }
+
     private static bool IsAdminOnly(string path) => AppPaths.IsAdminOnly(new DirectoryInfo(path).GetAccessControl());
 
     private static string Sddl(string path) =>
@@ -343,6 +455,22 @@ public class AppPathsTests
             (Users, FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories |
                 FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes,
                 InheritanceFlags.ContainerInherit, PropagationFlags.None));
+
+    // What a script run on its own leaves on the product folder: Users may add entries but not remove them. Protected,
+    // so that the ACL of the test folder adds nothing.
+    private static DirectorySecurity UnlockedProductAcl() =>
+        Acl(Administrators, isProtected: true,
+            (Administrators, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+            (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+            (Users, FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories,
+                InheritanceFlags.ContainerInherit, PropagationFlags.None));
+
+    // What Debloat's icacls /setowner, /reset and /grant:r /T leave: owned by Administrators, not protected, and Users may read.
+    private static DirectorySecurity DebloatResetAcl() =>
+        Acl(Administrators, isProtected: false,
+            (Administrators, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+            (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+            (Users, FileSystemRights.ReadAndExecute, FoldersAndFiles, PropagationFlags.None));
 
     private static FileSecurity FileAcl(SecurityIdentifier owner,
         params (SecurityIdentifier Sid, FileSystemRights Rights)[] rules)

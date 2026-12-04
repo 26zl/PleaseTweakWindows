@@ -14,6 +14,8 @@ internal static class AppPaths
 
     // Shared identifier for storage paths, logs, dialogs, and the HTTP user agent.
     public const string ProductName = "PleaseTweakWindows";
+    private const string LogsFolder = "logs";
+    private const string StateFolder = "state";
 
     // Tests redirect logs to a temporary folder so a test run never writes to the application's log folders.
     // The application itself never sets this.
@@ -127,11 +129,11 @@ internal static class AppPaths
     {
         var productDirectory = GetProductDirectory(commonAppData);
         using var identity = WindowsIdentity.GetCurrent();
-        // A logs folder this code did not create, such as one from a Debloat run, may hold entries another account
-        // planted, so it is set aside instead of locked in place. The signed-in user may read the new one, so that
-        // Explorer, which runs without elevation, can open it.
-        return GetAdminOnlyDirectory(Path.Combine(productDirectory, "logs"),
-            path => HasSecurity(path, IsAdminOnly), identity.User);
+        // Debloat's persistent removal resets this ACL while the app's log file is open, and an open file keeps the
+        // folder from being renamed, so a folder holding only what Administrators or SYSTEM wrote is locked again in
+        // place. The signed-in user may read it, so that Explorer, which runs without elevation, can open it.
+        return GetAdminOnlyDirectory(Path.Combine(productDirectory, LogsFolder),
+            path => HasSecurity(path, IsAdminOnly) || IsAdminTree(path), identity.User);
     }
 
     // Restore Default writes the registry paths and values recorded here as administrator, so the folder and every
@@ -140,33 +142,44 @@ internal static class AppPaths
     internal static string GetProtectedStateDirectory(string commonAppData)
     {
         var productDirectory = GetProductDirectory(commonAppData);
-        return GetAdminOnlyDirectory(Path.Combine(productDirectory, "state"),
-            path => HasSecurity(path, OthersMayOnlyRead) && HoldsOnlyAdminEntries(new DirectoryInfo(path)), reader: null);
+        return GetAdminOnlyDirectory(Path.Combine(productDirectory, StateFolder), IsAdminTree, reader: null);
     }
 
-    // Scripts run on their own create this folder with the ProgramData ACL, which lets users add entries but not remove them.
+    // Scripts run on their own create this folder with the ProgramData ACL, which lets users add entries but not
+    // remove them. Debloat runs a SYSTEM task from it and resets every ACL below it, so such a folder is locked in
+    // place only if nothing in it is a link and everything outside logs and state, which are checked next, comes
+    // from Administrators or SYSTEM.
     private static string GetProductDirectory(string commonAppData)
     {
         if (string.IsNullOrWhiteSpace(commonAppData))
             throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
-        return GetAdminOnlyDirectory(Path.Combine(commonAppData, ProductName),
-            path => HasSecurity(path, OnlyAdministratorsCanReplace), reader: null);
+        var productDirectory = Path.Combine(commonAppData, ProductName);
+        // A locked folder takes no entries from other accounts, so its content is not walked at every call.
+        var locked = HasSecurity(productDirectory, IsAdminOnly);
+        return GetAdminOnlyDirectory(productDirectory,
+            path => HasSecurity(path, OnlyAdministratorsCanReplace) && (locked ||
+                HoldsOnlyAdminEntries(new DirectoryInfo(path), checkedLater: [LogsFolder, StateFolder])),
+            reader: null);
     }
 
     // Whatever is at path and fails keep, such as a link, a file or a folder another account owns, is renamed aside
     // rather than refused, so that another account cannot keep the app from starting by creating it first.
     private static string GetAdminOnlyDirectory(string path, Func<string, bool> keep, SecurityIdentifier? reader)
     {
-        if (!keep(path))
+        var kept = keep(path);
+        if (kept && !HasSecurity(path, IsAdminOnly))
+        {
+            // No other account can rename or replace a folder that passed keep, so the new ACL lands on that folder.
+            RestrictDirectory(path, reader);
+            // Other accounts may have added entries until now, so keep must also hold for what is there after the lock.
+            kept = keep(path);
+        }
+
+        if (!kept)
         {
             if (Path.Exists(path))
                 SetAsidePath = MoveAside(path);
             CreateAdminOnlySecurity(reader).CreateDirectory(path);
-        }
-        else if (!HasSecurity(path, IsAdminOnly))
-        {
-            // No other account can rename or replace a folder that passed keep, so the new ACL lands on that folder.
-            RestrictDirectory(path);
         }
 
         // Creation succeeds without a word when something appeared in the meantime, so check what is there now.
@@ -188,14 +201,26 @@ internal static class AppPaths
         return setAside;
     }
 
-    // Entries put in the folder while its ACL still let other accounts add them keep their owner and ACL when it is locked.
-    private static bool HoldsOnlyAdminEntries(DirectoryInfo directory)
+    // The folder and everything in it come from Administrators or SYSTEM, other accounts may at most read them, and
+    // nothing in it is a link.
+    private static bool IsAdminTree(string path) =>
+        HasSecurity(path, OthersMayOnlyRead) && HoldsOnlyAdminEntries(new DirectoryInfo(path));
+
+    // Entries put in the folder while its ACL still let other accounts add them keep their owner and ACL when it is
+    // locked. In the subfolders named in checkedLater, which get their own checks, only links are looked for.
+    private static bool HoldsOnlyAdminEntries(DirectoryInfo directory, bool checkEntries = true, string[]? checkedLater = null)
     {
         try
         {
             foreach (var entry in directory.EnumerateFileSystemInfos("*", AllEntries))
             {
-                if (!IsAdminEntry(entry) || (entry is DirectoryInfo subdirectory && !HoldsOnlyAdminEntries(subdirectory)))
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                var checkedOnItsOwn = entry is DirectoryInfo &&
+                    checkedLater?.Contains(entry.Name, StringComparer.OrdinalIgnoreCase) == true;
+                var checkEntry = checkEntries && !checkedOnItsOwn;
+                if ((checkEntry && !IsAdminEntry(entry)) ||
+                    (entry is DirectoryInfo subdirectory && !HoldsOnlyAdminEntries(subdirectory, checkEntry)))
                     return false;
             }
             return true;
@@ -214,8 +239,6 @@ internal static class AppPaths
     // An entry that vanished meanwhile, such as a state file being replaced by a script, is no longer there to be read.
     private static bool IsAdminEntry(FileSystemInfo entry)
     {
-        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-            return false;
         try
         {
             return OthersMayOnlyRead(entry is DirectoryInfo directory
@@ -280,6 +303,6 @@ internal static class AppPaths
         return security;
     }
 
-    private static void RestrictDirectory(string path) =>
-        new DirectoryInfo(path).SetAccessControl(CreateAdminOnlySecurity(reader: null));
+    private static void RestrictDirectory(string path, SecurityIdentifier? reader) =>
+        new DirectoryInfo(path).SetAccessControl(CreateAdminOnlySecurity(reader));
 }

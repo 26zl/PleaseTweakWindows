@@ -60,9 +60,12 @@ the CycloneDX SBOM of each version are published on the
   `logs` or its `state` folder before the first elevated run is renamed with a `.<date-time>-<id>`
   suffix and replaced by an admin-only folder. A junction there used to stop every tweak, and a
   folder the user created was locked down in place with the files they had put in it, which the
-  elevated scripts read back as rollback state. A logs folder this app did not create is renamed the
-  same way, and so is a `state` folder that holds a link or anything another account owns or could
-  change: Restore Default writes the registry values recorded there as administrator.
+  elevated scripts read back as rollback state. A `logs` or `state` folder that holds a link or
+  anything another account owns or could change is renamed the same way, since Restore Default
+  writes the registry values recorded in `state` as administrator. So is a
+  `%PROGRAMDATA%\PleaseTweakWindows` folder that a script run on its own left open to other
+  accounts, if one of them put a link in it or anything outside `logs` and `state`: Debloat runs a
+  SYSTEM task from that folder and resets every ACL below it.
 - App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17
