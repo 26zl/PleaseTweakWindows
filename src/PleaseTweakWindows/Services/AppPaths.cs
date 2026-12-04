@@ -154,13 +154,41 @@ internal static class AppPaths
         if (string.IsNullOrWhiteSpace(commonAppData))
             throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
         var productDirectory = Path.Combine(commonAppData, ProductName);
-        // A locked folder takes no entries from other accounts, so only links are looked for in it: earlier versions
-        // locked it in place without looking, and Debloat's recursive icacls and Remove-Item run on what it holds.
+        // A locked folder takes no entries from other accounts, so only links are looked for in it, outside logs and
+        // state: earlier versions locked it in place without looking, and Debloat's recursive icacls and Remove-Item
+        // run on what it holds.
         var locked = HasSecurity(productDirectory, IsAdminOnly);
         return GetAdminOnlyDirectory(productDirectory,
-            path => HasSecurity(path, OnlyAdministratorsCanReplace) &&
-                HoldsOnlyAdminEntries(new DirectoryInfo(path), checkEntries: !locked, checkedLater: [LogsFolder, StateFolder]),
+            path => HasSecurity(path, OnlyAdministratorsCanReplace) && (locked
+                ? HoldsNoLinks(new DirectoryInfo(path), skip: [LogsFolder, StateFolder])
+                : HoldsOnlyAdminEntries(new DirectoryInfo(path), checkedLater: [LogsFolder, StateFolder])),
             reader: null);
+    }
+
+    // Nothing in the folder, at any depth, is a link; the entries named in skip are left to their own checks.
+    private static bool HoldsNoLinks(DirectoryInfo directory, string[] skip)
+    {
+        try
+        {
+            foreach (var entry in directory.EnumerateFileSystemInfos("*", AllEntries))
+            {
+                if (skip.Contains(entry.Name, StringComparer.OrdinalIgnoreCase))
+                    continue;
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    (entry is DirectoryInfo subdirectory && !HoldsNoLinks(subdirectory, [])))
+                    return false;
+            }
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Removed meanwhile, so nothing in it is left to follow.
+            return true;
+        }
     }
 
     // Whatever is at path and fails keep, such as a link, a file or a folder another account owns, is renamed aside

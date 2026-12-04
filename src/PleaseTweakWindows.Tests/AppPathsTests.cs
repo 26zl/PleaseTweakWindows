@@ -120,10 +120,8 @@ public class AppPathsTests
             var logs = AppPaths.GetProtectedLogsDirectory(root);
             Directory.Delete(logs);
             // Users may add entries, as they may to the logs folder of a Debloat run before the product folder is locked.
-            Acl(Administrators, isProtected: false,
-                    (Users, FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories,
-                        InheritanceFlags.ContainerInherit, PropagationFlags.None))
-                .CreateDirectory(logs);
+            // The ACL is set in full, because a DACL given at creation takes nothing from the parent.
+            ProgramDataAcl(Administrators).CreateDirectory(logs);
             File.WriteAllText(Path.Combine(logs, "bloatware-removed-20260101-000000.json"), "[]");
 
             AppPaths.GetProtectedLogsDirectory(root).Should().Be(logs);
