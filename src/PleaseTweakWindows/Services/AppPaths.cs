@@ -131,9 +131,11 @@ internal static class AppPaths
         using var identity = WindowsIdentity.GetCurrent();
         // Debloat's persistent removal resets this ACL while the app's log file is open, and an open file keeps the
         // folder from being renamed, so a folder holding only what Administrators or SYSTEM wrote is locked again in
-        // place. The signed-in user may read it, so that Explorer, which runs without elevation, can open it.
+        // place. The signed-in user may read it, so that Explorer, which runs without elevation, can open it. A locked
+        // folder is searched for links too, because the check of a locked product folder leaves them to this one.
         return GetAdminOnlyDirectory(Path.Combine(productDirectory, LogsFolder),
-            path => HasSecurity(path, IsAdminOnly) || IsAdminTree(path), identity.User);
+            path => (HasSecurity(path, IsAdminOnly) && HoldsNoLinks(new DirectoryInfo(path), skip: [])) || IsAdminTree(path),
+            identity.User);
     }
 
     // Restore Default writes the registry paths and values recorded here as administrator, so the folder and every

@@ -340,6 +340,35 @@ public class AppPathsTests
     }
 
     [Fact]
+    public void ProtectedLogsDirectory_SetsAsideALockedLogsFolderHoldingALink()
+    {
+        SkipUnlessElevated();
+        var root = CreateRoot();
+        try
+        {
+            var elsewhere = Directory.CreateDirectory(Path.Combine(root, "elsewhere")).FullName;
+            var elsewhereAcl = Sddl(elsewhere);
+            var logs = AppPaths.GetProtectedLogsDirectory(root);
+            CreateLinkOrSkip(Path.Combine(logs, "registry-backups"), elsewhere);
+            IsAdminOnly(logs).Should().BeTrue();
+
+            AppPaths.GetProtectedLogsDirectory(root).Should().Be(logs);
+
+            IsAdminOnly(logs).Should().BeTrue();
+            Directory.EnumerateFileSystemEntries(logs).Should().BeEmpty();
+            AppPaths.SetAsidePath.Should().MatchRegex(@"\\logs" + SetAsideSuffix);
+            new DirectoryInfo(Path.Combine(AppPaths.SetAsidePath!, "registry-backups")).LinkTarget.Should().Be(elsewhere);
+            Directory.GetDirectories(root).Should().BeEquivalentTo(Path.Combine(root, AppPaths.ProductName), elsewhere);
+            Directory.EnumerateFileSystemEntries(elsewhere).Should().BeEmpty();
+            Sddl(elsewhere).Should().Be(elsewhereAcl);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ProtectedStateDirectory_SetsAsideAStateFolderHoldingAnEntryAnotherAccountMayChange()
     {
         SkipUnlessElevated();
