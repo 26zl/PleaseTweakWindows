@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Serilog;
 
 namespace PleaseTweakWindows.Services;
 
@@ -8,6 +9,8 @@ internal static class AppPaths
 {
     private static readonly object ProtectedDirectoryLock = new();
     private static readonly Lazy<bool> IsElevated = new(() => new AdminChecker().IsRunningAsAdministrator());
+    // Hidden and system entries count too; a folder that cannot be listed is not trusted.
+    private static readonly EnumerationOptions AllEntries = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
 
     // Shared identifier for storage paths, logs, dialogs, and the HTTP user agent.
     public const string ProductName = "PleaseTweakWindows";
@@ -44,17 +47,18 @@ internal static class AppPaths
 
         lock (ProtectedDirectoryLock)
         {
-            var productDirectory = GetProductDirectory(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
-            // The elevated scripts read rollback state back from here, so a folder another account owns is not reused.
-            return GetAdminOnlyDirectory(Path.Combine(productDirectory, "state"), OnlyAdministratorsCanReplace, reader: null);
+            return GetProtectedStateDirectory(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
         }
     }
 
     // True when only Administrators and SYSTEM own and may change the folder; other accounts may at most read it.
-    internal static bool IsAdminOnly(DirectorySecurity security)
+    internal static bool IsAdminOnly(DirectorySecurity security) =>
+        security.AreAccessRulesProtected && OthersMayOnlyRead(security);
+
+    // True when Administrators or SYSTEM own the file or folder and every other account may at most read it.
+    internal static bool OthersMayOnlyRead(FileSystemSecurity security)
     {
-        if (!security.AreAccessRulesProtected || !IsOwnedByAdministratorsOrSystem(security))
+        if (!IsOwnedByAdministratorsOrSystem(security))
             return false;
 
         const FileSystemRights read = FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize;
@@ -126,7 +130,18 @@ internal static class AppPaths
         // A logs folder this code did not create, such as one from a Debloat run, may hold entries another account
         // planted, so it is set aside instead of locked in place. The signed-in user may read the new one, so that
         // Explorer, which runs without elevation, can open it.
-        return GetAdminOnlyDirectory(Path.Combine(productDirectory, "logs"), IsAdminOnly, identity.User);
+        return GetAdminOnlyDirectory(Path.Combine(productDirectory, "logs"),
+            path => HasSecurity(path, IsAdminOnly), identity.User);
+    }
+
+    // Restore Default writes the registry paths and values recorded here as administrator, so the folder and every
+    // entry in it must come from Administrators or SYSTEM. The ACL need not be protected yet: Debloat's persistent
+    // removal resets every ACL below the product folder, and the folder is locked again in place.
+    internal static string GetProtectedStateDirectory(string commonAppData)
+    {
+        var productDirectory = GetProductDirectory(commonAppData);
+        return GetAdminOnlyDirectory(Path.Combine(productDirectory, "state"),
+            path => HasSecurity(path, OthersMayOnlyRead) && HoldsOnlyAdminEntries(new DirectoryInfo(path)), reader: null);
     }
 
     // Scripts run on their own create this folder with the ProgramData ACL, which lets users add entries but not remove them.
@@ -134,14 +149,15 @@ internal static class AppPaths
     {
         if (string.IsNullOrWhiteSpace(commonAppData))
             throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
-        return GetAdminOnlyDirectory(Path.Combine(commonAppData, ProductName), OnlyAdministratorsCanReplace, reader: null);
+        return GetAdminOnlyDirectory(Path.Combine(commonAppData, ProductName),
+            path => HasSecurity(path, OnlyAdministratorsCanReplace), reader: null);
     }
 
     // Whatever is at path and fails keep, such as a link, a file or a folder another account owns, is renamed aside
     // rather than refused, so that another account cannot keep the app from starting by creating it first.
-    private static string GetAdminOnlyDirectory(string path, Func<DirectorySecurity, bool> keep, SecurityIdentifier? reader)
+    private static string GetAdminOnlyDirectory(string path, Func<string, bool> keep, SecurityIdentifier? reader)
     {
-        if (!HasSecurity(path, keep))
+        if (!keep(path))
         {
             if (Path.Exists(path))
                 SetAsidePath = MoveAside(path);
@@ -167,7 +183,49 @@ internal static class AppPaths
             "-" + Guid.NewGuid().ToString("N");
         // Directory.Move renames a file or a link itself and leaves the target of a link alone.
         Directory.Move(path, setAside);
+        // Before logging is configured this goes nowhere, so the app also reports SetAsidePath once it is.
+        Log.Warning("Moved {Path}, which another account could change, to {SetAside}", path, setAside);
         return setAside;
+    }
+
+    // Entries put in the folder while its ACL still let other accounts add them keep their owner and ACL when it is locked.
+    private static bool HoldsOnlyAdminEntries(DirectoryInfo directory)
+    {
+        try
+        {
+            foreach (var entry in directory.EnumerateFileSystemInfos("*", AllEntries))
+            {
+                if (!IsAdminEntry(entry) || (entry is DirectoryInfo subdirectory && !HoldsOnlyAdminEntries(subdirectory)))
+                    return false;
+            }
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Removed meanwhile, so nothing in it is left to read.
+            return true;
+        }
+    }
+
+    // An entry that vanished meanwhile, such as a state file being replaced by a script, is no longer there to be read.
+    private static bool IsAdminEntry(FileSystemInfo entry)
+    {
+        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            return false;
+        try
+        {
+            return OthersMayOnlyRead(entry is DirectoryInfo directory
+                ? directory.GetAccessControl()
+                : ((FileInfo)entry).GetAccessControl());
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
     }
 
     // A folder, not a file or a link, so nothing is read or changed through a link.
@@ -193,7 +251,7 @@ internal static class AppPaths
         }
     }
 
-    private static bool IsOwnedByAdministratorsOrSystem(DirectorySecurity security) =>
+    private static bool IsOwnedByAdministratorsOrSystem(FileSystemSecurity security) =>
         security.GetOwner(typeof(SecurityIdentifier)) is { } owner && IsAdministratorsOrSystem(owner);
 
     private static bool IsAdministratorsOrSystem(IdentityReference identity) =>

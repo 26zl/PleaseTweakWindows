@@ -61,7 +61,8 @@ the CycloneDX SBOM of each version are published on the
   suffix and replaced by an admin-only folder. A junction there used to stop every tweak, and a
   folder the user created was locked down in place with the files they had put in it, which the
   elevated scripts read back as rollback state. A logs folder this app did not create is renamed the
-  same way.
+  same way, and so is a `state` folder that holds a link or anything another account owns or could
+  change: Restore Default writes the registry values recorded there as administrator.
 - App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17

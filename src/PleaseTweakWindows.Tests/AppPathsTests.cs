@@ -62,6 +62,23 @@ public class AppPathsTests
     }
 
     [Fact]
+    public void OthersMayOnlyRead_AcceptsADebloatResetFolderButNotAFileAnotherAccountOwnsOrMayChange()
+    {
+        // What Debloat's icacls /reset /T leaves: inherited, not protected, and Users may read.
+        var debloatReset = Acl(Administrators, isProtected: false,
+            (Administrators, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+            (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+            (Users, FileSystemRights.ReadAndExecute, FoldersAndFiles, PropagationFlags.None));
+        AppPaths.OthersMayOnlyRead(debloatReset).Should().BeTrue();
+        AppPaths.IsAdminOnly(debloatReset).Should().BeFalse();
+
+        AppPaths.OthersMayOnlyRead(FileAcl(Administrators, (Users, FileSystemRights.ReadAndExecute))).Should().BeTrue();
+        AppPaths.OthersMayOnlyRead(FileAcl(SomeUser)).Should().BeFalse();
+        AppPaths.OthersMayOnlyRead(FileAcl(Administrators, (SomeUser, FileSystemRights.Write))).Should().BeFalse();
+        AppPaths.OthersMayOnlyRead(FileAcl(Administrators, (Users, FileSystemRights.ChangePermissions))).Should().BeFalse();
+    }
+
+    [Fact]
     public void OnlyAdministratorsCanReplace_KeepsAnAdministratorsFolderWithTheProgramDataAclButNotAUsersFolder()
     {
         // Locked in place: Users may add entries but cannot rename or empty the folder.
@@ -219,6 +236,78 @@ public class AppPathsTests
         }
     }
 
+    [Fact]
+    public void ProtectedStateDirectory_SetsAsideAStateFolderHoldingAnEntryAnotherAccountMayChange()
+    {
+        SkipUnlessElevated();
+        var root = CreateRoot();
+        try
+        {
+            var state = AppPaths.GetProtectedStateDirectory(root);
+            state.Should().Be(Path.Combine(root, AppPaths.ProductName, "state"));
+            IsAdminOnly(state).Should().BeTrue();
+
+            // A record Restore Default would apply as administrator, still writable by Users.
+            var record = new FileInfo(Path.Combine(state, "device-guard-lsa-protection.json"));
+            File.WriteAllText(record.FullName, "{}");
+            var security = record.GetAccessControl();
+            security.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.Write, AccessControlType.Allow));
+            record.SetAccessControl(security);
+
+            AppPaths.GetProtectedStateDirectory(root).Should().Be(state);
+
+            IsAdminOnly(state).Should().BeTrue();
+            Directory.EnumerateFileSystemEntries(state).Should().BeEmpty();
+            AppPaths.SetAsidePath.Should().MatchRegex(@"\\state" + SetAsideSuffix);
+            File.Exists(Path.Combine(AppPaths.SetAsidePath!, record.Name)).Should().BeTrue();
+
+            var elsewhere = Directory.CreateDirectory(Path.Combine(root, "elsewhere")).FullName;
+            var elsewhereAcl = Sddl(elsewhere);
+            CreateLinkOrSkip(Path.Combine(state, "nic-backups"), elsewhere);
+
+            AppPaths.GetProtectedStateDirectory(root).Should().Be(state);
+
+            Directory.EnumerateFileSystemEntries(state).Should().BeEmpty();
+            new DirectoryInfo(Path.Combine(AppPaths.SetAsidePath!, "nic-backups")).LinkTarget.Should().Be(elsewhere);
+            Sddl(elsewhere).Should().Be(elsewhereAcl);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ProtectedStateDirectory_KeepsAndLocksAStateFolderDebloatReset()
+    {
+        SkipUnlessElevated();
+        var root = CreateRoot();
+        try
+        {
+            var state = AppPaths.GetProtectedStateDirectory(root);
+            var record = new FileInfo(Path.Combine(state, "device-guard-lsa-protection.json"));
+            File.WriteAllText(record.FullName, "{}");
+            var recordSecurity = record.GetAccessControl();
+            recordSecurity.SetOwner(Administrators);
+            record.SetAccessControl(recordSecurity);
+            // What Debloat's icacls /reset /T leaves: inherited, not protected, and Users may read.
+            new DirectoryInfo(state).SetAccessControl(Acl(Administrators, isProtected: false,
+                (Administrators, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+                (LocalSystem, FileSystemRights.FullControl, FoldersAndFiles, PropagationFlags.None),
+                (Users, FileSystemRights.ReadAndExecute, FoldersAndFiles, PropagationFlags.None)));
+
+            AppPaths.GetProtectedStateDirectory(root).Should().Be(state);
+
+            IsAdminOnly(state).Should().BeTrue();
+            File.Exists(record.FullName).Should().BeTrue();
+            Directory.GetDirectories(Path.Combine(root, AppPaths.ProductName)).Should().Equal(state);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void SkipUnlessElevated() =>
         Assert.SkipUnless(new AdminChecker().IsRunningAsAdministrator(),
             "Creating a folder owned by Administrators needs an elevated test run, as in CI.");
@@ -254,6 +343,17 @@ public class AppPathsTests
             (Users, FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories |
                 FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes,
                 InheritanceFlags.ContainerInherit, PropagationFlags.None));
+
+    private static FileSecurity FileAcl(SecurityIdentifier owner,
+        params (SecurityIdentifier Sid, FileSystemRights Rights)[] rules)
+    {
+        var security = new FileSecurity();
+        security.SetOwner(owner);
+        security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl, AccessControlType.Allow));
+        foreach (var (sid, rights) in rules)
+            security.AddAccessRule(new FileSystemAccessRule(sid, rights, AccessControlType.Allow));
+        return security;
+    }
 
     private static DirectorySecurity Acl(SecurityIdentifier owner, bool isProtected,
         params (SecurityIdentifier Sid, FileSystemRights Rights, InheritanceFlags Inheritance, PropagationFlags Propagation)[] rules)
