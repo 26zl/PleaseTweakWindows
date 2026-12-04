@@ -7,7 +7,7 @@ namespace PleaseTweakWindows.Tests;
 
 /// <summary>
 /// Points the app's log directory at a temporary folder for the whole test run, so running the tests
-/// never creates %LOCALAPPDATA%\PleaseTweakWindows on the developer's machine.
+/// never writes to %ProgramData%\PleaseTweakWindows or %LOCALAPPDATA%\PleaseTweakWindows on the developer's machine.
 /// </summary>
 public sealed class TestLogsDirectoryFixture : IDisposable
 {

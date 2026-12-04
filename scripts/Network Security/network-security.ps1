@@ -186,6 +186,29 @@ function Set-ImproveNetworkSecurity {
     Write-Output "[+] SUCCESS: network security improved (restart recommended)"
 }
 
+# SCHANNEL cipher names such as 'RC4 128/128' contain '/', which the PowerShell registry provider
+# treats as a path separator, so these values are written through the .NET registry API.
+function Set-SchannelCipherDisabled {
+    [CmdletBinding(SupportsShouldProcess=$true)]
+    param([Parameter(Mandatory)][string]$Name)
+    $keyPath = "SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\$Name"
+    if (-not $PSCmdlet.ShouldProcess("HKLM:\$keyPath\Enabled", "Set registry value")) { return }
+    Write-PTWDetail "SET DWord HKLM:\$keyPath\Enabled = 0"
+    try {
+        $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($keyPath)
+        try {
+            $key.SetValue('Enabled', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+        } finally {
+            $key.Close()
+        }
+        Write-PTWDetail "  OK"
+    } catch {
+        $script:PTWErrorCount++
+        Write-PTWDetail "  FAILED: $($_.Exception.Message)" "ERROR"
+        Write-Warning "Failed to set HKLM:\$keyPath\Enabled: $($_.Exception.Message)"
+    }
+}
+
 function Set-TlsHardening {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
@@ -249,7 +272,7 @@ function Set-TlsHardening {
             'NULL'
         )
         foreach ($cipher in $ciphers) {
-            Set-RegValueSafeTx -Path "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\$cipher" -Name 'Enabled' -Type 'DWord' -Value 0
+            Set-SchannelCipherDisabled -Name $cipher
         }
 
         # Disable MD5 while retaining SHA-1 compatibility for legacy TLS endpoints.
@@ -531,7 +554,7 @@ function Set-RdpNla {
     Set-RegDword -Path $rdp -Name 'UserAuthentication' -Value 1
     Set-RegDword -Path $rdp -Name 'SecurityLayer' -Value 2
     Set-RegDword -Path $rdp -Name 'MinEncryptionLevel' -Value 3
-    # Group Policy path (Terminal Services) that STIG WN11-CC-000280 and CIS scanners read.
+    # Group Policy path (Terminal Services) that STIG WN11-CC-000290 and CIS scanners read.
     $rdpPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
     Set-RegDword -Path $rdpPolicy -Name 'UserAuthentication' -Value 1
     Set-RegDword -Path $rdpPolicy -Name 'SecurityLayer' -Value 2

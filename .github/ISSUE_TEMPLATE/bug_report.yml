@@ -58,7 +58,7 @@ body:
     id: log
     attributes:
       label: Output panel or log excerpt
-      description: Logs are under %LOCALAPPDATA%\PleaseTweakWindows\logs (Open Logs Folder in the output panel).
+      description: Logs are under %ProgramData%\PleaseTweakWindows\logs (Open Logs Folder in the output panel).
       render: text
   - type: dropdown
     id: restore-point

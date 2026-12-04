@@ -132,20 +132,20 @@ public partial class App : Application
 
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Information()
-            .WriteTo.Console(outputTemplate: "{Timestamp:HH:mm:ss.SSS} [{Level:u5}] {Message:lj}{NewLine}{Exception}")
+            .WriteTo.Console(outputTemplate: "{Timestamp:HH:mm:ss.fff} [{Level:u5}] {Message:lj}{NewLine}{Exception}")
             .WriteTo.File(
                 Path.Combine(logDir, $"{AppPaths.ProductName}.log"),
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 14,
                 fileSizeLimitBytes: 20 * 1024 * 1024,
-                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.SSS} [{Level:u5}] {SourceContext} - {Message:lj}{NewLine}{Exception}")
+                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u5}] {SourceContext} - {Message:lj}{NewLine}{Exception}")
             .WriteTo.File(
                 Path.Combine(logDir, $"{AppPaths.ProductName}-error.log"),
                 restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Error,
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 30,
                 fileSizeLimitBytes: 10 * 1024 * 1024,
-                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.SSS} [{Level:u5}] {SourceContext} - {Message:lj}{NewLine}{Exception}")
+                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u5}] {SourceContext} - {Message:lj}{NewLine}{Exception}")
             .WriteTo.Logger(lc => lc
                 .Filter.ByIncludingOnly(ev => ev.Properties.ContainsKey("LocalActivity"))
                 .WriteTo.File(
@@ -153,10 +153,12 @@ public partial class App : Application
                     rollingInterval: RollingInterval.Day,
                     retainedFileCountLimit: 14,
                     fileSizeLimitBytes: 5 * 1024 * 1024,
-                    outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.SSS} [{Level:u5}] {SourceContext} - {Message:lj}{NewLine}{Exception}"))
+                    outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u5}] {SourceContext} - {Message:lj}{NewLine}{Exception}"))
             .CreateLogger();
 
         Log.Information("Starting PleaseTweakWindows UI. Logs: {LogDir}", logDir);
+        if (AppPaths.SetAsidePath is { } setAside)
+            Log.Warning("Moved an entry that other accounts could change to {SetAside} and created an admin-only folder in its place", setAside);
     }
 
     private static void ConfigureServices(IServiceCollection services)

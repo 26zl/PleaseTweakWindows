@@ -71,6 +71,36 @@ public class ScriptPayloadTests
     }
 
     [Fact]
+    public void HvciRunningCheck_ReturnsOnlyABoolean()
+    {
+        FunctionBody(ReadEmbedded("Device Guard/device-guard.ps1"), "Test-HvciRunning")
+            .Should().NotContain("Write-Output",
+                "output written inside the check joins its result, and a two-item array passes the gate before the UEFI lock and Secure Launch");
+    }
+
+    [Fact]
+    public void ComplianceRoutes_AreJudgedByTheChildExitCode()
+    {
+        var script = ReadEmbedded("Compliance/compliance-baselines.ps1");
+
+        script.Should().NotContain("if (Invoke-ProfileRoute",
+            "the route's output becomes part of the function result, so a failed route would count as applied or reverted");
+        FunctionBody(script, "Invoke-ProfileRoute").Should().Contain("$script:RouteSucceeded = $true");
+    }
+
+    [Fact]
+    public void TlsCipherOverrides_BypassTheRegistryProvider()
+    {
+        var apply = FunctionBody(ReadEmbedded("Network Security/network-security.ps1"), "Set-TlsHardening");
+        var revert = FunctionBody(ReadEmbedded("Network Security/revert-network-security.ps1"), "Restore-TlsHardening");
+
+        apply.Should().NotContain(@"SCHANNEL\Ciphers\$cipher",
+            "the registry provider writes 'RC4 128/128' to a nested 'RC4 128\\128' key that SCHANNEL never reads");
+        apply.Should().Contain("Set-SchannelCipherDisabled -Name $cipher");
+        revert.Should().Contain("Remove-SchannelCipherOverride -Name $cipher");
+    }
+
+    [Fact]
     public void RegistryDefaults_NeverDeletesWholeKeys()
     {
         ReadEmbedded("Performance/regs/Registry-Defaults.reg")

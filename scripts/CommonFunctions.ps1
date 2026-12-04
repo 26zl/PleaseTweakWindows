@@ -152,11 +152,15 @@ if ($env:PTW_EMBEDDED -eq '1' -and $env:PTW_LOG_DIR) {
             Where-Object { $_.Name -match '^PleaseTweakWindows-(detail|transcript)-.*\.log$' -and $_.LastWriteTime -lt $cutoff } |
             Remove-Item -Force -ErrorAction SilentlyContinue
         # Prune convenience snapshots without touching protected rollback state.
+        # Defence in depth: skip a redirected backup folder and delete only Backup-RegistryPath file names.
         $backupCutoff = (Get-Date).AddDays(-30)
         $registryBackupPath = Join-Path $env:PTW_LOG_DIR 'registry-backups'
-        Get-ChildItem -LiteralPath $registryBackupPath -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -lt $backupCutoff } |
-            Remove-Item -Force -ErrorAction SilentlyContinue
+        $registryBackupDir = Get-Item -LiteralPath $registryBackupPath -Force -ErrorAction SilentlyContinue
+        if ($registryBackupDir -and -not ($registryBackupDir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Get-ChildItem -LiteralPath $registryBackupPath -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^[A-Za-z0-9_-]+_\d{8}-\d{6}\.reg$' -and $_.LastWriteTime -lt $backupCutoff } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
     } catch {
         Write-Verbose "Log retention cleanup failed: $($_.Exception.Message)"
     }
