@@ -317,6 +317,31 @@ public class AppPathsTests
     }
 
     [Fact]
+    public void ProtectedLogsDirectory_SetsAsideALockedProductFolderHoldingALink()
+    {
+        SkipUnlessElevated();
+        var root = CreateRoot();
+        try
+        {
+            var elsewhere = Directory.CreateDirectory(Path.Combine(root, "elsewhere")).FullName;
+            var elsewhereAcl = Sddl(elsewhere);
+            // Earlier versions locked the product folder in place and kept a junction a standard user had put in it.
+            AppPaths.GetProtectedLogsDirectory(root);
+            CreateLinkOrSkip(Path.Combine(root, AppPaths.ProductName, "Scripts"), elsewhere);
+            IsAdminOnly(Path.Combine(root, AppPaths.ProductName)).Should().BeTrue();
+
+            ExpectProductSetAside(root, "Scripts");
+
+            Directory.EnumerateFileSystemEntries(elsewhere).Should().BeEmpty();
+            Sddl(elsewhere).Should().Be(elsewhereAcl);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ProtectedStateDirectory_SetsAsideAStateFolderHoldingAnEntryAnotherAccountMayChange()
     {
         SkipUnlessElevated();

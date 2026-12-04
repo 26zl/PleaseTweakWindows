@@ -65,7 +65,8 @@ the CycloneDX SBOM of each version are published on the
   writes the registry values recorded in `state` as administrator. So is a
   `%PROGRAMDATA%\PleaseTweakWindows` folder that a script run on its own left open to other
   accounts, if one of them put a link in it or anything outside `logs` and `state`: Debloat runs a
-  SYSTEM task from that folder and resets every ACL below it.
+  SYSTEM task from that folder and resets every ACL below it. A link that an earlier version locked
+  in with the folder sets it aside as well.
 - App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17

@@ -154,11 +154,12 @@ internal static class AppPaths
         if (string.IsNullOrWhiteSpace(commonAppData))
             throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
         var productDirectory = Path.Combine(commonAppData, ProductName);
-        // A locked folder takes no entries from other accounts, so its content is not walked at every call.
+        // A locked folder takes no entries from other accounts, so only links are looked for in it: earlier versions
+        // locked it in place without looking, and Debloat's recursive icacls and Remove-Item run on what it holds.
         var locked = HasSecurity(productDirectory, IsAdminOnly);
         return GetAdminOnlyDirectory(productDirectory,
-            path => HasSecurity(path, OnlyAdministratorsCanReplace) && (locked ||
-                HoldsOnlyAdminEntries(new DirectoryInfo(path), checkedLater: [LogsFolder, StateFolder])),
+            path => HasSecurity(path, OnlyAdministratorsCanReplace) &&
+                HoldsOnlyAdminEntries(new DirectoryInfo(path), checkEntries: !locked, checkedLater: [LogsFolder, StateFolder]),
             reader: null);
     }
 
