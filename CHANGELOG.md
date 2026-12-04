@@ -57,11 +57,13 @@ the CycloneDX SBOM of each version are published on the
   preferences move too, so a dismissed update is offered once more. The old
   `%LOCALAPPDATA%\PleaseTweakWindows\logs` folder is left alone and can be deleted.
 - A link, a file or a folder that a standard user put at `%PROGRAMDATA%\PleaseTweakWindows`, its
-  `logs` or its `state` folder before the first elevated run is renamed with a `.<date-time>-<id>`
-  suffix and replaced by an admin-only folder. A junction there used to stop every tweak, and a
+  `logs` or its `state` folder before the first elevated run is moved aside with a
+  `.<date-time>-<id>` suffix and replaced by an admin-only folder; `logs` and `state` go next to the
+  product folder, as `PleaseTweakWindows.logs.<date-time>-<id>` and so on, where Debloat's recursive
+  ACL reset does not reach a link among them. A junction there used to stop every tweak, and a
   folder the user created was locked down in place with the files they had put in it, which the
   elevated scripts read back as rollback state. A `logs` or `state` folder that holds a link or
-  anything another account owns or could change is renamed the same way, since Restore Default
+  anything another account owns or could change is moved the same way, since Restore Default
   writes the registry values recorded in `state` as administrator. So is a
   `%PROGRAMDATA%\PleaseTweakWindows` folder that a script run on its own left open to other
   accounts, if one of them put a link in it or anything outside `logs` and `state`: Debloat runs a

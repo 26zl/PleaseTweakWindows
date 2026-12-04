@@ -128,7 +128,7 @@ public class AppPathsTests
 
             IsAdminOnly(logs).Should().BeTrue();
             Directory.EnumerateFileSystemEntries(logs).Should().BeEmpty();
-            AppPaths.SetAsidePath.Should().MatchRegex(@"\\logs" + SetAsideSuffix);
+            AppPaths.SetAsidePath.Should().MatchRegex(@"\\" + AppPaths.ProductName + @"\.logs" + SetAsideSuffix);
             File.Exists(Path.Combine(AppPaths.SetAsidePath!, "bloatware-removed-20260101-000000.json"))
                 .Should().BeTrue();
         }
@@ -196,6 +196,8 @@ public class AppPathsTests
             AppPaths.GetProtectedLogsDirectory(root).Should().Be(logs);
             IsAdminOnly(logs).Should().BeTrue();
             File.Exists(AppPaths.SetAsidePath).Should().BeTrue();
+            // Debloat's recursive icacls would still reach a link set aside inside the product folder.
+            Directory.EnumerateFileSystemEntries(product).Should().Equal(logs);
 
             Directory.EnumerateFileSystemEntries(elsewhere).Should().BeEmpty();
             Sddl(elsewhere).Should().Be(elsewhereAcl);
@@ -356,9 +358,10 @@ public class AppPathsTests
 
             IsAdminOnly(logs).Should().BeTrue();
             Directory.EnumerateFileSystemEntries(logs).Should().BeEmpty();
-            AppPaths.SetAsidePath.Should().MatchRegex(@"\\logs" + SetAsideSuffix);
+            AppPaths.SetAsidePath.Should().MatchRegex(@"\\" + AppPaths.ProductName + @"\.logs" + SetAsideSuffix);
             new DirectoryInfo(Path.Combine(AppPaths.SetAsidePath!, "registry-backups")).LinkTarget.Should().Be(elsewhere);
-            Directory.GetDirectories(root).Should().BeEquivalentTo(Path.Combine(root, AppPaths.ProductName), elsewhere);
+            Directory.GetDirectories(root).Should().BeEquivalentTo(
+                Path.Combine(root, AppPaths.ProductName), elsewhere, AppPaths.SetAsidePath);
             Directory.EnumerateFileSystemEntries(elsewhere).Should().BeEmpty();
             Sddl(elsewhere).Should().Be(elsewhereAcl);
         }
@@ -390,7 +393,7 @@ public class AppPathsTests
 
             IsAdminOnly(state).Should().BeTrue();
             Directory.EnumerateFileSystemEntries(state).Should().BeEmpty();
-            AppPaths.SetAsidePath.Should().MatchRegex(@"\\state" + SetAsideSuffix);
+            AppPaths.SetAsidePath.Should().MatchRegex(@"\\" + AppPaths.ProductName + @"\.state" + SetAsideSuffix);
             File.Exists(Path.Combine(AppPaths.SetAsidePath!, record.Name)).Should().BeTrue();
 
             var elsewhere = Directory.CreateDirectory(Path.Combine(root, "elsewhere")).FullName;
@@ -401,6 +404,7 @@ public class AppPathsTests
 
             Directory.EnumerateFileSystemEntries(state).Should().BeEmpty();
             new DirectoryInfo(Path.Combine(AppPaths.SetAsidePath!, "nic-backups")).LinkTarget.Should().Be(elsewhere);
+            Directory.EnumerateFileSystemEntries(Path.Combine(root, AppPaths.ProductName)).Should().Equal(state);
             Sddl(elsewhere).Should().Be(elsewhereAcl);
         }
         finally

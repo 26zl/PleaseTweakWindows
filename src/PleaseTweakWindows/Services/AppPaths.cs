@@ -135,7 +135,7 @@ internal static class AppPaths
         // folder is searched for links too, because the check of a locked product folder leaves them to this one.
         return GetAdminOnlyDirectory(Path.Combine(productDirectory, LogsFolder),
             path => (HasSecurity(path, IsAdminOnly) && HoldsNoLinks(new DirectoryInfo(path), skip: [])) || IsAdminTree(path),
-            identity.User);
+            identity.User, setAsideAs: NextToProduct(commonAppData, LogsFolder));
     }
 
     // Restore Default writes the registry paths and values recorded here as administrator, so the folder and every
@@ -144,7 +144,8 @@ internal static class AppPaths
     internal static string GetProtectedStateDirectory(string commonAppData)
     {
         var productDirectory = GetProductDirectory(commonAppData);
-        return GetAdminOnlyDirectory(Path.Combine(productDirectory, StateFolder), IsAdminTree, reader: null);
+        return GetAdminOnlyDirectory(Path.Combine(productDirectory, StateFolder), IsAdminTree, reader: null,
+            setAsideAs: NextToProduct(commonAppData, StateFolder));
     }
 
     // Scripts run on their own create this folder with the ProgramData ACL, which lets users add entries but not
@@ -164,8 +165,13 @@ internal static class AppPaths
             path => HasSecurity(path, OnlyAdministratorsCanReplace) && (locked
                 ? HoldsNoLinks(new DirectoryInfo(path), skip: [LogsFolder, StateFolder])
                 : HoldsOnlyAdminEntries(new DirectoryInfo(path), checkedLater: [LogsFolder, StateFolder])),
-            reader: null);
+            reader: null, setAsideAs: productDirectory);
     }
+
+    // logs and state are set aside next to the product folder, not in it: Debloat's recursive icacls and Remove-Item
+    // run on everything in the product folder, a link that was only renamed included.
+    private static string NextToProduct(string commonAppData, string folder) =>
+        Path.Combine(commonAppData, ProductName + "." + folder);
 
     // Nothing in the folder, at any depth, is a link; the entries named in skip are left to their own checks.
     private static bool HoldsNoLinks(DirectoryInfo directory, string[] skip)
@@ -193,9 +199,11 @@ internal static class AppPaths
         }
     }
 
-    // Whatever is at path and fails keep, such as a link, a file or a folder another account owns, is renamed aside
-    // rather than refused, so that another account cannot keep the app from starting by creating it first.
-    private static string GetAdminOnlyDirectory(string path, Func<string, bool> keep, SecurityIdentifier? reader)
+    // Whatever is at path and fails keep, such as a link, a file or a folder another account owns, is moved to
+    // setAsideAs plus a suffix rather than refused, so that another account cannot keep the app from starting by
+    // creating it first.
+    private static string GetAdminOnlyDirectory(string path, Func<string, bool> keep, SecurityIdentifier? reader,
+        string setAsideAs)
     {
         var kept = keep(path);
         if (kept && !HasSecurity(path, IsAdminOnly))
@@ -209,7 +217,7 @@ internal static class AppPaths
         if (!kept)
         {
             if (Path.Exists(path))
-                SetAsidePath = MoveAside(path);
+                SetAsidePath = MoveAside(path, setAsideAs);
             CreateAdminOnlySecurity(reader).CreateDirectory(path);
         }
 
@@ -220,10 +228,10 @@ internal static class AppPaths
         return path;
     }
 
-    private static string MoveAside(string path)
+    private static string MoveAside(string path, string setAsideAs)
     {
-        // The random part keeps another account from blocking the rename by creating the new name first.
-        var setAside = path + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) +
+        // The random part keeps another account from blocking the move by creating the new name first.
+        var setAside = setAsideAs + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) +
             "-" + Guid.NewGuid().ToString("N");
         // Directory.Move renames a file or a link itself and leaves the target of a link alone.
         Directory.Move(path, setAside);
