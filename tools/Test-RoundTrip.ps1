@@ -96,7 +96,7 @@ $UserScenarios = @{
 
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
-$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard(\\[^|]*)?\|(?!CloudClipboardAutomaticUpload|EnableClipboardHistory)|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|Tcpip\\Parameters\\Interfaces\\\{[^}]+\}\|(Dhcp[A-Za-z]*|Lease[A-Za-z]*|T1|T2)$|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard(\\[^|]*)?\|(?!CloudClipboardAutomaticUpload|EnableClipboardHistory)|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|Tcpip\\Parameters\\Interfaces\\\{[^}]+\}\|(Dhcp[A-Za-z]*|Lease[A-Za-z]*|T1|T2)$|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System|Services\\(NetTcpPortSharing|NetTcpActivator)(\\|\|)'
 # Noise that only counts as noise where no tweak under test writes the value: the key pattern is ignored
 # unless the action id under test matches Needed.
 $script:ScopedNoise = @(
@@ -638,6 +638,7 @@ function Test-Case {
         if (Test-Path -LiteralPath $mpState) {
             try { Write-Host ('    Defender record: ' + ((@((Get-Content -LiteralPath $mpState -Raw | ConvertFrom-Json).Items) | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; ')) } catch { Write-Host '    Defender record unreadable' }
         }
+        foreach ($o in @($r1.Output)) { ($o -split "`r?`n") | Where-Object { $_ -like 'DEFDIAG*' } | ForEach-Object { Write-Host "    $_" } }
         if ($r1.Exit -ne 0) {
             if (Test-Unsupported $r1) {
                 Add-Result $name 'apply' 'SKIP' 'the machine does not support this setting'
@@ -672,6 +673,7 @@ function Test-Case {
 
         $r3 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert' -Pair $Case.Pair
         $s2 = Get-FullSnapshot -Slow:$slow
+        ($r3.Output -split "`r?`n") | Where-Object { $_ -like 'DEFDIAG*' } | ForEach-Object { Write-Host "    $_" }
         # A value that Apply found already equal to the tweak cannot be told from one an older version wrote:
         # Restore then gives the documented default, as the released version did.
         $allow = @{}

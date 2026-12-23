@@ -525,8 +525,8 @@ function Remove-WindowsCapabilitiesSafe {
 # Get-MpPreference fails now and then while the Defender service is busy; one failed read must not lose the record.
 function Get-PTWMpPreferenceRetry {
     $last = $null
-    foreach ($try in 1..4) {
-        try { return Get-MpPreference -ErrorAction Stop } catch { $last = $_; Start-Sleep -Seconds 1 }
+    foreach ($try in 1..6) {
+        try { return Get-MpPreference -ErrorAction Stop } catch { $last = $_; Start-Sleep -Seconds 2 }
     }
     throw $last
 }
@@ -568,8 +568,10 @@ function Set-PTWMpPreference {
         if ($resolved.Count -eq 0) { return }
     }
 
+    if ($script:PTWActionKind -eq 'Revert') { foreach ($n in $resolved.Keys) { Write-Output "DEFDIAG revert $n resolved=$($resolved[$n]) saved=$($usedSaved -contains $n)" } }
     try {
         Set-MpPreference @resolved -ErrorAction Stop
+        if ($script:PTWActionKind -eq 'Revert') { $chk = Get-PTWMpPreferenceRetry; foreach ($n in $resolved.Keys) { Write-Output "DEFDIAG revert-read $n now=$($chk.$n)" } }
     } catch {
         if ($usedSaved.Count -eq 0) { throw }
         Write-Warning "The saved Defender value could not be set ($($_.Exception.Message)); using the default."
@@ -587,6 +589,7 @@ function Set-PTWMpPreference {
                 if ($pending.Count -eq 0) { break }
                 Start-Sleep -Seconds 1
             }
+            foreach ($n in $before.Keys) { Write-Output "DEFDIAG apply $n before=$($before[$n]) after=$($after.$n) pending=$($pending -contains $n)" }
             foreach ($n in $before.Keys) {
                 $old = $before[$n]
                 if ($null -eq $old -or $old -is [array] -or $pending -contains $n) { continue }

@@ -385,6 +385,8 @@ function Set-FirewallLoggingEnabled {
     Write-Output "[*] Enabling per-profile firewall logging..."
     try {
         foreach ($fwp in Get-NetFirewallProfile -Profile Domain,Private,Public -ErrorAction Stop) {
+            # A profile already set like this (by an earlier version) has nothing worth recording; Restore then uses the defaults.
+            if ([string]$fwp.LogAllowed -eq 'True' -and [string]$fwp.LogBlocked -eq 'True' -and [string]$fwp.LogMaxSizeKilobytes -eq '32767') { continue }
             Save-PTWPreviousState -StateName 'firewall-logging.json' -Key ([string]$fwp.Name) -Data @{
                 LogAllowed = [string]$fwp.LogAllowed; LogBlocked = [string]$fwp.LogBlocked
                 LogFileName = [string]$fwp.LogFileName; LogMaxSizeKilobytes = [string]$fwp.LogMaxSizeKilobytes
