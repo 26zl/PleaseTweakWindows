@@ -96,7 +96,7 @@ $UserScenarios = @{
 
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
-$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|Printing\\PrintJobCleanupTask|Pause(Feature|Quality)?Updates(Start|End|Expiry)Time|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|Pause(Feature|Quality)?Updates(Start|End|Expiry)Time|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
 # The runner changes the BITS start type by itself; only the Windows Update and services tweaks are checked on it.
 $script:BitsKey = 'HKLM\SYSTEM\CurrentControlSet\Services\BITS|Start'
 $script:IgnoreBits = $true
@@ -495,6 +495,8 @@ function Restore-RegistryFromSnapshot {
     $now = @{}
     Get-RegistrySnapshot -Snap $now
     $fixed = 0
+    $plan = [regex]::Match([string]$Target['power|scheme'], '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value
+    if ($plan -and $now['power|scheme'] -notmatch $plan) { & powercfg.exe /setactive $plan 2>&1 | Out-Null; $fixed++ }
     foreach ($k in @($now.Keys)) {
         if ($script:Noise.ContainsKey($k) -or $k -notmatch '^HK(LM|CU)\\') { continue }
         if (-not $Target.ContainsKey($k) -and -not $k.EndsWith('|<key>')) { Remove-RawRegistry -SnapKey $k; $fixed++ }
@@ -527,6 +529,8 @@ function Set-UserRegistryValue {
     $injected = New-Object System.Collections.Generic.List[string]
     foreach ($k in $Tweaked.Keys) {
         if ($k.EndsWith('|<key>') -or $script:Noise.ContainsKey($k)) { continue }
+        # The app's own marker values are not settings a user has.
+        if ($k -match '\\Software\\PleaseTweakWindows\|') { continue }
         if ($Base[$k] -eq $Tweaked[$k]) { continue }
         $isService = $k -match '^HKLM\\SYSTEM\\CurrentControlSet\\Services\\[^\\]+\|Start$'
         $allowed = $k -match '^HKCU\\' -or $k -match '^HKLM\\SOFTWARE\\' -and $k -notmatch '^HKLM\\SOFTWARE\\Microsoft\\Windows NT\\'
@@ -630,7 +634,8 @@ function Test-Case {
             if ($s0[$k] -eq $s1[$k] -and $s2[$k] -ne $s0[$k] -and $s2[$k] -eq $rOld[$k]) { $allow[$k] = $true }
         }
         $left = Compare-Snapshot -Before $s0 -After $s2 -Allow $allow
-        $allowed = @(Compare-Snapshot -Before $s0 -After $s2 | Where-Object { $_ -notin $left })
+        $leftItems = @($left | ForEach-Object { $_ })
+        $allowed = @(Compare-Snapshot -Before $s0 -After $s2 | ForEach-Object { $_ } | Where-Object { $_ -notin $leftItems })
         if ($allowed.Count -gt 0) {
             Write-Host "    NOTE: $($allowed.Count) values were already equal to the tweak before Apply; Restore wrote the documented default:"
             $allowed | Select-Object -First 8 | ForEach-Object { Write-Host "      $_" }
@@ -644,6 +649,7 @@ function Test-Case {
         } elseif ($left.Count -gt 0) {
             Add-Result $name 'restore' 'FAIL' "$($left.Count) settings differ from before Apply"
             Show-Diff $left 'after Restore, compared with before Apply'
+            Write-Host ($r1.Output + $r3.Output -split "`r?`n" | Where-Object { $_ -match 'WARN|\[!\]|\[-\]|could not|Could not|FAILED' } | Select-Object -First 12 | Out-String)
         } else {
             Add-Result $name 'restore' 'PASS'
         }
@@ -894,6 +900,8 @@ for ($i = 0; $i -lt $names.Count; $i++) {
         $x = $script:Touched[$names[$i]]
         $y = $script:Touched[$names[$j]]
         if ($Cross -and $x['Case'].Apply -ne $CrossFirst -and $y['Case'].Apply -ne $CrossFirst) { continue }
+        # Alternatives that are never applied together (DNS providers) share a value by design.
+        if ($x['Case'].Apply -match '^(dns-|doh-)' -and $y['Case'].Apply -match '^(dns-|doh-)') { continue }
         $common = @($x['Keys'] | Where-Object { $y['Keys'] -contains $_ })
         if ($common.Count -gt 0) { $overlaps.Add(@{ X = $x; Y = $y; Common = $common }) }
     }

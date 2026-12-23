@@ -337,7 +337,16 @@ function Remove-RegValueSafe {
     try {
         if ($PSCmdlet.ShouldProcess("$Path\\$Name", "Remove registry value")) {
             Add-PTWJournalEntry -Path $Path -Name $Name -Removal
-            Remove-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
+            if ($Name -eq '(Default)') {
+                # Remove-ItemProperty cannot delete a key's unnamed value.
+                $parts = [regex]::Match($Path, '^(HKLM|HKCU|HKCR):\\?(.*)$')
+                $hive = @{ HKLM = [Microsoft.Win32.Registry]::LocalMachine; HKCU = [Microsoft.Win32.Registry]::CurrentUser; HKCR = [Microsoft.Win32.Registry]::ClassesRoot }[$parts.Groups[1].Value]
+                if (-not $hive) { throw "Cannot delete the unnamed value of $Path." }
+                $sub = $hive.OpenSubKey($parts.Groups[2].Value, $true)
+                try { $sub.DeleteValue('') } finally { $sub.Dispose() }
+            } else {
+                Remove-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
+            }
             Write-PTWDetail "  OK (removed)"
         }
     } catch {
@@ -508,6 +517,15 @@ function Remove-WindowsCapabilitiesSafe {
     }
 }
 
+# Get-MpPreference fails now and then while the Defender service is busy; one failed read must not lose the record.
+function Get-PTWMpPreferenceRetry {
+    $last = $null
+    foreach ($try in 1..4) {
+        try { return Get-MpPreference -ErrorAction Stop } catch { $last = $_; Start-Sleep -Seconds 1 }
+    }
+    throw $last
+}
+
 # Apply Defender preferences individually for compatibility with older builds.
 # Apply records the value a preference had before it changed; Restore Default puts that value back and
 # uses the caller's documented default only when nothing was recorded. Throws like Set-MpPreference.
@@ -520,10 +538,11 @@ function Set-PTWMpPreference {
     $before = @{}
     if ($script:PTWActionKind -eq 'Apply') {
         try {
-            $current = Get-MpPreference -ErrorAction Stop
+            $current = Get-PTWMpPreferenceRetry
             foreach ($n in $names) { $before[$n] = $current.$n }
         } catch {
             $before = @{}
+            Write-Warning "The current Defender preferences could not be read, so Restore Default will use the Windows defaults: $($_.Exception.Message)"
         }
     }
 
@@ -554,7 +573,7 @@ function Set-PTWMpPreference {
 
     if ($script:PTWActionKind -eq 'Apply' -and $before.Count -gt 0) {
         try {
-            $after = Get-MpPreference -ErrorAction Stop
+            $after = Get-PTWMpPreferenceRetry
             foreach ($n in $before.Keys) {
                 $old = $before[$n]
                 if ($null -eq $old -or $old -is [array]) { continue }
