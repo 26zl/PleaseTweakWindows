@@ -524,7 +524,7 @@ Get-AppxPackage -AllUsers | ForEach-Object {
         try {
             try {
                 $before = [string](Get-WindowsReservedStorageState -ErrorAction Stop).ReservedStorageState
-                if ($before) { Save-PTWPreviousState -StateName 'reserved-storage.json' -Key 'state' -Data @{ State = $before } }
+                if ($before -and $before -ne 'Disabled') { Save-PTWPreviousState -StateName 'reserved-storage.json' -Key 'state' -Data @{ State = $before } }
             } catch {
                 Write-Output "[i] Could not read the current Reserved Storage state ($($_.Exception.Message)); Restore Default will enable it."
             }

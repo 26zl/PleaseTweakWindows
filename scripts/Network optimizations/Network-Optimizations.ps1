@@ -91,6 +91,8 @@ function Set-AdapterBinding {
                 foreach ($id in @($bindingPlan.Enable) + @($bindingPlan.Disable)) {
                     $current = Get-NetAdapterBinding -Name $adapter -ComponentID $id -ErrorAction SilentlyContinue
                     if ($null -eq $current) { continue }
+                    # A binding that already has the planned state is not recorded: Restore Default then uses the plan.
+                    if ([bool]$current.Enabled -eq (@($bindingPlan.Enable) -contains $id)) { continue }
                     try {
                         Save-PTWPreviousState -StateName 'adapter-bindings.json' -Key "$adapter|$id" -Data @{ Enabled = [bool]$current.Enabled }
                     } catch {

@@ -353,8 +353,8 @@ function Set-SmbModernEnforced {
     Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -Name 'Smb2DialectMin' -Type 'DWord' -Value 0x0311
     Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' -Name 'Smb2DialectMin' -Type 'DWord' -Value 0x0311
     # The SMB cmdlets write these values themselves; record what they replace first.
-    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -Names @('EncryptData', 'RejectUnencryptedAccess', 'RequireSecuritySignature', 'EnableSecuritySignature')
-    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' -Names @('RequireSecuritySignature', 'EnableSecuritySignature')
+    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -Targets @{ EncryptData = 1; RejectUnencryptedAccess = 0; RequireSecuritySignature = 1; EnableSecuritySignature = 1 }
+    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' -Targets @{ RequireSecuritySignature = 1; EnableSecuritySignature = 1 }
     try {
         Set-SmbServerConfiguration -EncryptData $true -RejectUnencryptedAccess $false -RequireSecuritySignature $true -EnableSecuritySignature $true -Confirm:$false -ErrorAction Stop | Out-Null
         Set-SmbClientConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Confirm:$false -ErrorAction Stop | Out-Null

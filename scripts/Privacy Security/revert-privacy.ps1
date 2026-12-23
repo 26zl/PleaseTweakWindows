@@ -103,12 +103,6 @@ function Restore-UiSyncProviderNotification {
 }
 
 function Restore-UiHibernation {
-    $previous = @(Get-PTWPreviousState -StateName 'hibernation.json') | Select-Object -First 1
-    if ($previous -and -not $previous.Enabled) {
-        Write-Output "  [i] Hibernation was off before Apply; leaving it off."
-        Remove-PTWStateItem -StateName 'hibernation.json' -Keys @('hibernate')
-        return
-    }
     try {
         powercfg -h on | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "powercfg -h on returned $LASTEXITCODE" }
@@ -186,7 +180,7 @@ $script:PtwTelemetryTasks = @(
 function Restore-TelemetryTasksDisable {
     # With a record from Apply only the tasks that were enabled before come back; without one, all of them do.
     $saved = @(Get-PTWPreviousState -StateName 'telemetry-tasks.json')
-    $hasRecord = @($saved | Where-Object { [string]$_.Key -eq '__applied__' }).Count -gt 0
+    $hasRecord = $saved.Count -gt 0
     $wasEnabled = @($saved | ForEach-Object { [string]$_.Key })
     $restored = New-Object System.Collections.Generic.List[string]
     foreach ($t in $script:PtwTelemetryTasks) {

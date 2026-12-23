@@ -254,7 +254,7 @@ function Set-RegValueSafe {
     try {
         if ($PSCmdlet.ShouldProcess("$Path\\$Name", "Set registry value")) {
             if (Invoke-PTWJournalRestore -Path $Path -Name $Name) { return }
-            Add-PTWJournalEntry -Path $Path -Name $Name
+            Add-PTWJournalEntry -Path $Path -Name $Name -NewKind $Type -NewValue $Value
             if (-not (Test-Path -LiteralPath $Path)) {
                 New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
                 Write-PTWDetail "  Created registry key: $Path"
@@ -319,7 +319,7 @@ function Remove-RegValueSafe {
     }
     try {
         if ($PSCmdlet.ShouldProcess("$Path\\$Name", "Remove registry value")) {
-            Add-PTWJournalEntry -Path $Path -Name $Name
+            Add-PTWJournalEntry -Path $Path -Name $Name -Removal
             Remove-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
             Write-PTWDetail "  OK (removed)"
         }
@@ -380,7 +380,7 @@ function Set-RegistryDefaultValueSafe {
     try {
         if ($PSCmdlet.ShouldProcess("$Path\\(Default)", "Set registry default value")) {
             if (Invoke-PTWJournalRestore -Path $Path -Name '(Default)') { return }
-            Add-PTWJournalEntry -Path $Path -Name '(Default)'
+            Add-PTWJournalEntry -Path $Path -Name '(Default)' -NewKind String -NewValue $Value
             if (-not (Test-Path -LiteralPath $Path)) {
                 New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
                 Write-PTWDetail "  Created registry key: $Path"
@@ -447,8 +447,8 @@ function Disable-OptionalFeaturesSafe {
     foreach ($f in $Names) {
         try {
             $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop
-            if ($feat) { Save-PTWPreviousState -StateName 'optional-features.json' -Key $f -Data @{ State = [string]$feat.State } }
             if ($feat -and $feat.State -ne 'Disabled') {
+                Save-PTWPreviousState -StateName 'optional-features.json' -Key $f -Data @{ State = [string]$feat.State }
                 Disable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -ErrorAction Stop | Out-Null
             }
         } catch {
@@ -479,10 +479,67 @@ function Remove-WindowsCapabilitiesSafe {
 }
 
 # Apply Defender preferences individually for compatibility with older builds.
+# Apply records the value a preference had before it changed; Restore Default puts that value back and
+# uses the caller's documented default only when nothing was recorded. Throws like Set-MpPreference.
+function Set-PTWMpPreference {
+    param([Parameter(Mandatory)][hashtable]$Pref)
+
+    $names = @($Pref.Keys)
+    $before = @{}
+    if ($script:PTWActionKind -eq 'Apply') {
+        try {
+            $current = Get-MpPreference -ErrorAction Stop
+            foreach ($n in $names) { $before[$n] = $current.$n }
+        } catch {
+            $before = @{}
+        }
+    }
+
+    $resolved = $Pref
+    $usedSaved = @()
+    if ($script:PTWActionKind -eq 'Revert') {
+        $saved = @{}
+        foreach ($item in @(Get-PTWPreviousState -StateName 'defender-preferences.json')) { $saved[[string]$item.Key] = $item }
+        $resolved = @{}
+        foreach ($n in $names) {
+            if ($saved.ContainsKey($n) -and $null -ne $saved[$n].Value) {
+                $resolved[$n] = $saved[$n].Value
+                $usedSaved += $n
+            } else {
+                $resolved[$n] = $Pref[$n]
+            }
+        }
+    }
+
+    try {
+        Set-MpPreference @resolved -ErrorAction Stop
+    } catch {
+        if ($usedSaved.Count -eq 0) { throw }
+        Write-Warning "The saved Defender value could not be set ($($_.Exception.Message)); using the default."
+        Set-MpPreference @Pref -ErrorAction Stop
+    }
+
+    if ($script:PTWActionKind -eq 'Apply' -and $before.Count -gt 0) {
+        try {
+            $after = Get-MpPreference -ErrorAction Stop
+            foreach ($n in $before.Keys) {
+                $old = $before[$n]
+                if ($null -eq $old -or $old -is [array]) { continue }
+                if ([string]$old -ne [string]$after.$n) {
+                    Save-PTWPreviousState -StateName 'defender-preferences.json' -Key $n -Data @{ Value = $old }
+                }
+            }
+        } catch {
+            Write-Warning "Could not record the previous Defender preferences: $($_.Exception.Message)"
+        }
+    }
+    if ($usedSaved.Count -gt 0) { Remove-PTWStateItem -StateName 'defender-preferences.json' -Keys $usedSaved }
+}
+
 function Invoke-MpPrefSafe {
     param([Parameter(Mandatory)][hashtable]$Pref)
     try {
-        Set-MpPreference @Pref -ErrorAction Stop
+        Set-PTWMpPreference -Pref $Pref
     } catch {
         Write-PTWLog "Defender setting not applied (may be unsupported on this build): $($Pref.Keys -join ',') -> $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -512,8 +569,8 @@ function Enable-OptionalFeaturesSafe {
     foreach ($f in $Names) {
         try {
             $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop
-            if ($feat) { Save-PTWPreviousState -StateName 'optional-features.json' -Key $f -Data @{ State = [string]$feat.State } }
             if ($feat -and $feat.State -ne 'Enabled') {
+                Save-PTWPreviousState -StateName 'optional-features.json' -Key $f -Data @{ State = [string]$feat.State }
                 Enable-WindowsOptionalFeature -Online -FeatureName $f -All -NoRestart -ErrorAction Stop | Out-Null
             }
         } catch {
@@ -903,18 +960,54 @@ function Read-PTWJournalEntry {
 # Apply side: remember the value about to be replaced. A key that already has a record keeps it, so a
 # second Apply (which would see the first Apply's values) never overwrites the original. Throws when the
 # record cannot be saved, so the caller does not change the value.
+# Does the current value already have the type and data that is about to be written? Then the write
+# changes nothing, and what is there is not a "previous" value worth putting back.
+function Test-PTWRecordEqualsTarget {
+    param($Record, [string]$Kind, $Value)
+    if (-not $Record.Existed -or [string]$Record.Kind -ne $Kind) { return $false }
+    try {
+        switch ($Kind) {
+            'DWord' { return (([int64]$Record.Value -band 0xFFFFFFFFL) -eq ([int64]$Value -band 0xFFFFFFFFL)) }
+            'QWord' { return ([uint64]([BitConverter]::ToUInt64([BitConverter]::GetBytes([int64]$Record.Value), 0)) -eq [uint64]([BitConverter]::ToUInt64([BitConverter]::GetBytes([int64]$Value), 0))) }
+            'MultiString' { return ((@($Record.Value) -join "`0") -ceq (@($Value) -join "`0")) }
+            'Binary' { return ([string]$Record.Value -ceq [Convert]::ToBase64String([byte[]]$Value)) }
+            default { return ([string]$Record.Value -ceq [string]$Value) }
+        }
+    } catch {
+        return $false
+    }
+}
+
+# -NewKind/-NewValue: the value that is about to be written. -Removal: the value is about to be deleted.
+# Nothing is recorded when the write would change nothing (for example a tweak applied by an older
+# version, before there was a journal): Restore Default then uses the documented default as before.
 function Add-PTWJournalEntry {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        [string]$NewKind,
+        $NewValue,
+        [switch]$Removal
+    )
 
     if ($script:PTWActionKind -ne 'Apply' -or $script:PTWJournalSuspended) { return }
     $psPath = ConvertTo-PSDrivePath $Path
     $key = Get-PTWJournalKey -Path $psPath -Name $Name
     if ($script:PTWJournalSeen.ContainsKey($key)) { return }
 
+    $skip = @{ Unchanged = $false }
+    $kind = $NewKind
+    $data = $NewValue
+    $isRemoval = [bool]$Removal
     Invoke-PTWStateLock {
         $entries = @(Read-PTWJournalEntry)
         if (@($entries | Where-Object { $_.Key -eq $key }).Count -eq 0) {
             $record = Get-PTWRegistryValueRecord -Path $psPath -Name $Name
+            if (($isRemoval -and -not $record.Existed) -or
+                ($kind -and (Test-PTWRecordEqualsTarget -Record $record -Kind $kind -Value $data))) {
+                $skip.Unchanged = $true
+                return
+            }
             $entries += [pscustomobject][ordered]@{
                 Key         = $key
                 Path        = $record.Path
@@ -929,7 +1022,7 @@ function Add-PTWJournalEntry {
             Write-PTWDetail "JOURNAL recorded previous value of $psPath\$Name (existed: $($record.Existed))"
         }
     }
-    $script:PTWJournalSeen[$key] = $true
+    if (-not $skip.Unchanged) { $script:PTWJournalSeen[$key] = $true }
 }
 
 # Put one recorded value back. Values that did not exist are removed, and a key that Apply created is
@@ -1051,8 +1144,8 @@ function Restore-PTWJournalUnderKey {
 # For values that are changed outside the helpers (cmdlets such as Set-SmbServerConfiguration): record
 # the value as it is before the cmdlet runs. No effect on Restore.
 function Register-PTWRegistryValue {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string[]]$Names)
-    foreach ($name in $Names) { Add-PTWJournalEntry -Path $Path -Name $name }
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Targets)
+    foreach ($name in $Targets.Keys) { Add-PTWJournalEntry -Path $Path -Name $name -NewKind DWord -NewValue $Targets[$name] }
 }
 #endregion
 
@@ -1133,6 +1226,79 @@ function Get-PTWPreviousState {
     }
 }
 
+# Exploit-protection mitigations (Set-ProcessMitigation). The state of each mitigation is read per
+# mitigation, so restoring one tweak never undoes another one that shares the same registry value.
+$script:PTWMitigationProperty = @{
+    DEP                     = @('DEP', 'Enable')
+    BottomUp                = @('ASLR', 'BottomUp')
+    HighEntropy             = @('ASLR', 'HighEntropy')
+    ForceRelocateImages     = @('ASLR', 'ForceRelocateImages')
+    SEHOP                   = @('SEHOP', 'Enable')
+    DisableExtensionPoints  = @('ExtensionPoint', 'DisableExtensionPoints')
+    BlockLowLabelImageLoads = @('ImageLoad', 'BlockLowLabelImageLoads')
+}
+
+# 'ON', 'OFF' or 'NOTSET'; $null when it cannot be read.
+function Get-PTWMitigationState {
+    param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$Mitigation)
+    $map = $script:PTWMitigationProperty[$Mitigation]
+    if (-not $map) { return $null }
+    try {
+        $current = if ($Target -eq 'System') { Get-ProcessMitigation -System -ErrorAction Stop } else { Get-ProcessMitigation -Name $Target -ErrorAction Stop }
+        $value = $current.($map[0]).($map[1])
+        if ($null -eq $value) { return $null }
+        return ([string]$value).ToUpperInvariant()
+    } catch {
+        return $null
+    }
+}
+
+# Apply side. -Wanted is the state the tweak is about to set ('ON' or 'OFF'); a mitigation that already has
+# it is not recorded, so Restore Default then returns it to the Windows default (not set).
+function Save-PTWMitigationState {
+    param(
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][string[]]$Mitigations,
+        [Parameter(Mandatory)][ValidateSet('ON', 'OFF')][string]$Wanted
+    )
+    if ($script:PTWActionKind -ne 'Apply') { return }
+    foreach ($m in $Mitigations) {
+        $state = Get-PTWMitigationState -Target $Target -Mitigation $m
+        if ($state -and $state -ne $Wanted) {
+            Save-PTWPreviousState -StateName 'exploit-mitigations.json' -Key "$Target|$m" -Data @{ State = $state }
+        }
+    }
+}
+
+# Restore side: a recorded ON or OFF is set again; anything else goes back to not set, which is what
+# Microsoft documents for "-Remove -Disable <mitigation>". Returns $true when every call succeeded.
+function Restore-PTWMitigationState {
+    param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string[]]$Mitigations)
+
+    $saved = @{}
+    foreach ($item in @(Get-PTWPreviousState -StateName 'exploit-mitigations.json')) { $saved[[string]$item.Key] = [string]$item.State }
+    $target = if ($Target -eq 'System') { @{ System = $true } } else { @{ Name = $Target } }
+    $ok = $true
+    $done = New-Object System.Collections.Generic.List[string]
+    foreach ($m in $Mitigations) {
+        $state = $saved["$Target|$m"]
+        try {
+            switch ($state) {
+                'ON' { Set-ProcessMitigation @target -Enable $m -ErrorAction Stop }
+                'OFF' { Set-ProcessMitigation @target -Disable $m -ErrorAction Stop }
+                default { Set-ProcessMitigation @target -Remove -Disable $m -ErrorAction Stop }
+            }
+            $done.Add("$Target|$m")
+        } catch {
+            $ok = $false
+            $script:PTWErrorCount++
+            Write-Warning "Could not restore mitigation $m for ${Target}: $($_.Exception.Message)"
+        }
+    }
+    if ($done.Count -gt 0) { Remove-PTWStateItem -StateName 'exploit-mitigations.json' -Keys $done.ToArray() }
+    return $ok
+}
+
 function Test-PTWFeatureEnabled {
     param([string]$State)
     return $State -in @('Enabled', 'EnablePending')
@@ -1190,9 +1356,17 @@ function Get-PTWAccountLockoutPolicy {
 # Record the lockout policy before the first Apply; an existing record is kept. Throws when it cannot be
 # read or written, so callers stop before changing anything.
 function Save-PTWAccountLockoutSnapshot {
+    param([int]$TargetThreshold = -1, [int]$TargetDuration = -1, [int]$TargetWindow = -1)
+
     $stateName = 'account-lockout.json'
     if ($null -ne (Read-PTWState -Name $stateName)) { return }
     $policy = Get-PTWAccountLockoutPolicy
+    # Nothing to record when the policy already has the values about to be set (an older version applied
+    # it): Restore Default then uses its documented defaults.
+    if ($TargetThreshold -ge 0 -and
+        [string]$policy['LockoutBadCount'] -eq [string]$TargetThreshold -and
+        [string]$policy['LockoutDuration'] -eq [string]$TargetDuration -and
+        [string]$policy['ResetLockoutCount'] -eq [string]$TargetWindow) { return }
     Write-PTWState -Name $stateName -Data ([ordered]@{
         SchemaVersion   = 1
         CreatedUtc      = [DateTime]::UtcNow.ToString('o')

@@ -251,7 +251,7 @@ function Set-AccountLockoutPolicy {
     Write-Output "[*] Applying account lockout policy (3 bad attempts, 15-minute lockout + window)..."
     Write-Output "[!] WARNING: after 3 failed sign-ins an account (including a local admin) is locked for 15 minutes. Mistyping your password repeatedly will lock you out temporarily."
     try {
-        Save-PTWAccountLockoutSnapshot
+        Save-PTWAccountLockoutSnapshot -TargetThreshold 3 -TargetDuration 15 -TargetWindow 15
     } catch {
         Write-Output "[-] ERROR: could not save the current lockout policy ($($_.Exception.Message)); refusing to change it without a precise rollback"
         $script:PTWErrorCount++

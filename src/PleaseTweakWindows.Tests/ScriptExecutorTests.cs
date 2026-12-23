@@ -467,13 +467,15 @@ public class ScriptExecutorTests
         ScriptExecutor.GetActionKind("revert-privacy.ps1", "anything").Should().Be("revert");
         ScriptExecutor.GetActionKind("revert-privacy.ps1", null).Should().Be("revert");
         ScriptExecutor.GetActionKind("create_restore_point.ps1", null).Should().BeNull();
+        ScriptExecutor.GetActionKind("privacy.ps1", "dns-reset").Should().Be("revert");
+        ScriptExecutor.GetActionKind("privacy.ps1", "dns-google").Should().Be("apply");
 
         var subTweaks = new TweakRegistry().GetTweaks().SelectMany(t => t.SubTweaks).ToList();
         foreach (var revert in subTweaks.Select(s => s.RevertAction).Where(a => !string.IsNullOrWhiteSpace(a)))
             ScriptExecutor.GetActionKind("privacy.ps1", revert).Should().Be("revert", revert);
         foreach (var apply in subTweaks.Select(s => s.ApplyAction).Where(a => !string.IsNullOrWhiteSpace(a)))
         {
-            if (subTweaks.Any(s => s.RevertAction == apply))
+            if (apply == "dns-reset" || subTweaks.Any(s => s.RevertAction == apply))
                 continue;
             ScriptExecutor.GetActionKind("privacy.ps1", apply).Should().Be("apply", apply);
         }

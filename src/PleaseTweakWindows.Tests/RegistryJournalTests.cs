@@ -212,4 +212,60 @@ public sealed class RegistryJournalTests : IDisposable
         onApply.Should().Contain("APPLY-COUNT=0", "records are only read while restoring");
         onRestore.Should().Contain("STATE=Enabled COUNT=1").And.Contain("LEFT=0");
     }
+
+    [Fact]
+    public void ValueAlreadyEqualToTheTweak_IsNotRecorded_SoRestoreUsesTheDocumentedDefault()
+    {
+        // Applied by an older version without a journal: the tweaked value is already there.
+        Seed("A", 1, RegistryValueKind.DWord);
+
+        Run("apply", "Set-RegDword -Path $K -Name 'A' -Value 1");
+        Run("revert", "Set-RegDword -Path $K -Name 'A' -Value 99");
+
+        Read("A").Should().Be(99, "the tweaked value must not be stored as the previous one");
+    }
+
+    [Fact]
+    public void ValueAbsentOnRemoval_IsNotRecorded()
+    {
+        Run("apply", "Remove-RegValueSafe -Path $K -Name 'Gone'");
+
+        File.Exists(Path.Combine(_root, "state", "registry-journal.json")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void WhenOnlySomeValuesOfATweakAreEqual_OnlyTheOthersAreRestored()
+    {
+        Seed("Same", 1, RegistryValueKind.DWord);
+        Seed("Different", 7, RegistryValueKind.DWord);
+        Seed("Text", "x", RegistryValueKind.String);
+
+        Run("apply", string.Join('\n',
+            "Set-RegDword -Path $K -Name 'Same' -Value 1",
+            "Set-RegDword -Path $K -Name 'Different' -Value 1",
+            "Set-RegSz -Path $K -Name 'Text' -Value 'x'",
+            "Set-RegDword -Path $K -Name 'New' -Value 1"));
+        Run("revert", string.Join('\n',
+            "Set-RegDword -Path $K -Name 'Same' -Value 99",
+            "Set-RegDword -Path $K -Name 'Different' -Value 99",
+            "Set-RegSz -Path $K -Name 'Text' -Value 'default'",
+            "Remove-RegValueSafe -Path $K -Name 'New'"));
+
+        Read("Same").Should().Be(99);
+        Read("Different").Should().Be(7);
+        Read("Text").Should().Be("default");
+        Read("New").Should().BeNull();
+    }
+
+    [Fact]
+    public void SameDataButADifferentType_IsStillRecorded()
+    {
+        Seed("A", "1", RegistryValueKind.String);
+
+        Run("apply", "Set-RegDword -Path $K -Name 'A' -Value 1");
+        Run("revert", "Set-RegDword -Path $K -Name 'A' -Value 99");
+
+        Read("A").Should().Be("1");
+        Kind("A").Should().Be(RegistryValueKind.String);
+    }
 }

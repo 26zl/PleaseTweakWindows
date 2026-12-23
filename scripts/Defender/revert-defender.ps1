@@ -39,7 +39,7 @@ function Restore-DefenderControlledFolderAccess {
         return
     }
     try {
-        Set-MpPreference -EnableControlledFolderAccess Disabled -ErrorAction Stop
+        Set-PTWMpPreference @{ EnableControlledFolderAccess = 'Disabled' }
     } catch {
         Write-PTWLog "CFA disable failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -59,7 +59,7 @@ function Restore-DefenderNetworkProtection {
         return
     }
     try {
-        Set-MpPreference -EnableNetworkProtection Disabled -ErrorAction Stop
+        Set-PTWMpPreference @{ EnableNetworkProtection = 'Disabled' }
     } catch {
         Write-PTWLog "Network Protection disable failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -74,7 +74,7 @@ function Restore-DefenderPua {
     if (-not $PSCmdlet.ShouldProcess("Defender", "Restore PUA protection to Windows default")) { return }
     # Restore the Windows 11 default of enabled PUA protection.
     try {
-        Set-MpPreference -PUAProtection Enabled -ErrorAction Stop
+        Set-PTWMpPreference @{ PUAProtection = 'Enabled' }
     } catch {
         Write-PTWLog "PUA restore-to-default failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -104,10 +104,10 @@ function Restore-DefenderCloudTune {
     }
     # Restore shared cloud settings without lowering the default MAPS reporting level.
     try {
-        Set-MpPreference -SubmitSamplesConsent SendSafeSamples -ErrorAction Stop
-        Set-MpPreference -DisableBlockAtFirstSeen $false -ErrorAction Stop
-        Set-MpPreference -CloudBlockLevel Default -ErrorAction Stop
-        Set-MpPreference -CloudExtendedTimeout 0 -ErrorAction Stop
+        Set-PTWMpPreference @{ SubmitSamplesConsent = 'SendSafeSamples' }
+        Set-PTWMpPreference @{ DisableBlockAtFirstSeen = $false }
+        Set-PTWMpPreference @{ CloudBlockLevel = 'Default' }
+        Set-PTWMpPreference @{ CloudExtendedTimeout = 0 }
     } catch {
         Write-PTWLog "Defender cloud revert failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -141,7 +141,7 @@ function Invoke-MpPrefSafe {
         $script:PTWErrorCount++
         return
     }
-    try { Set-MpPreference @Pref -ErrorAction Stop }
+    try { Set-PTWMpPreference -Pref $Pref }
     catch {
         Write-PTWLog "Defender revert setting skipped (unsupported on this build): $($Pref.Keys -join ',')" "WARNING"
         $script:PTWErrorCount++
