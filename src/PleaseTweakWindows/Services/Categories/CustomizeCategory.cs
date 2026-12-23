@@ -40,7 +40,7 @@ public sealed partial class TweakRegistry
                 Risk = SubTweakRisk.Confirm,
                 Warning =
                     "'{0}' removes pinned items from Start and the taskbar.\n\n" +
-                    "WARNING: this cannot be undone — your current pin layout is not saved and there is no Restore for it.",
+                    "WARNING: the app has no Restore for it. A registry export of the pin list is written to the registry-backups folder under the logs folder, but it must be imported by hand.",
             },
             new SubTweak("Add Start Menu Shortcuts", "shortcuts-add",
                 "Add useful shortcuts to Start Menu"),

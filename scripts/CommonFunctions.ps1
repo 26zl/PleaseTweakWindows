@@ -278,6 +278,7 @@ function Set-RegValueSafe {
             Write-PTWDetail "  OK"
         }
     } catch {
+        Undo-PTWJournalEntry -Path $Path -Name $Name
         $script:PTWErrorCount++
         Write-PTWDetail "  FAILED: $($_.Exception.Message)" "ERROR"
         Write-Warning "Failed to set ${Path}\\${Name}: $($_.Exception.Message)"
@@ -340,6 +341,7 @@ function Remove-RegValueSafe {
             Write-PTWDetail "  OK (removed)"
         }
     } catch {
+        Undo-PTWJournalEntry -Path $Path -Name $Name
         $script:PTWErrorCount++
         Write-PTWDetail "  FAILED: $($_.Exception.Message)" "ERROR"
         Write-Warning "Failed to remove ${Path}\\${Name}: $($_.Exception.Message)"
@@ -939,12 +941,12 @@ function Restore-PTWNetworkCategorySnapshot {
 #endregion
 
 #region Registry journal
-# Every registry write made through the helpers above records the value it replaces (existence, type and
-# data) in the protected state folder the first time it is touched. Restore Default then puts that value
-# back. Without a record, or when the app did not say whether this is an Apply or a Restore, the helpers
-# behave as before: Apply writes, Restore removes or writes the documented default.
+# Apply records the value each helper replaces (existence, type, data); Restore Default writes it back.
+# Without a record, or without PTW_ACTION_KIND, the helpers write or remove the documented default.
 $script:PTWActionKind = switch ([string]$env:PTW_ACTION_KIND) { 'apply' { 'Apply' } 'revert' { 'Revert' } default { $null } }
 $script:PTWJournalName = 'registry-journal.json'
+# Apply id of the running toggle; a record lists its users so a shared value outlives the first Restore.
+$script:PTWPairId = [string]$env:PTW_ACTION_PAIR
 $script:PTWJournalSuspended = $false
 $script:PTWJournalSeen = @{}
 $script:PTWJournalRestored = @{}
@@ -1006,11 +1008,7 @@ function Read-PTWJournalEntry {
     return @($state.Entries)
 }
 
-# Apply side: remember the value about to be replaced. A key that already has a record keeps it, so a
-# second Apply (which would see the first Apply's values) never overwrites the original. Throws when the
-# record cannot be saved, so the caller does not change the value.
-# Does the current value already have the type and data that is about to be written? Then the write
-# changes nothing, and what is there is not a "previous" value worth putting back.
+# True when the value already has the type and data about to be written.
 function Test-PTWRecordEqualsTarget {
     param($Record, [string]$Kind, $Value)
     if (-not $Record.Existed -or [string]$Record.Kind -ne $Kind) { return $false }
@@ -1027,9 +1025,9 @@ function Test-PTWRecordEqualsTarget {
     }
 }
 
-# -NewKind/-NewValue: the value that is about to be written. -Removal: the value is about to be deleted.
-# Nothing is recorded when the write would change nothing (for example a tweak applied by an older
-# version, before there was a journal): Restore Default then uses the documented default as before.
+# Apply side: record the value about to be replaced (-NewKind/-NewValue, or -Removal). An existing record
+# is kept, and nothing is recorded when the write changes nothing, so Restore uses the documented default.
+# Throws when the record cannot be saved, so the caller leaves the value alone.
 function Add-PTWJournalEntry {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -1048,9 +1046,17 @@ function Add-PTWJournalEntry {
     $kind = $NewKind
     $data = $NewValue
     $isRemoval = [bool]$Removal
+    $pairId = $script:PTWPairId
     Invoke-PTWStateLock {
         $entries = @(Read-PTWJournalEntry)
-        if (@($entries | Where-Object { $_.Key -eq $key }).Count -eq 0) {
+        $known = @($entries | Where-Object { $_.Key -eq $key })
+        if ($known.Count -gt 0) {
+            $users = @($known[0].Users | Where-Object { $_ })
+            if ($pairId -and $users -notcontains $pairId) {
+                $known[0] | Add-Member -NotePropertyName Users -NotePropertyValue @($users + $pairId) -Force
+                Write-PTWState -Name $script:PTWJournalName -Data ([ordered]@{ SchemaVersion = 1; Entries = $entries })
+            }
+        } else {
             $record = Get-PTWRegistryValueRecord -Path $psPath -Name $Name
             if (($isRemoval -and -not $record.Existed) -or
                 ($kind -and (Test-PTWRecordEqualsTarget -Record $record -Kind $kind -Value $data))) {
@@ -1066,6 +1072,7 @@ function Add-PTWJournalEntry {
                 Kind        = $record.Kind
                 Value       = $record.Value
                 RecordedUtc = [DateTime]::UtcNow.ToString('o')
+                Users       = @(if ($pairId) { $pairId })
             }
             Write-PTWState -Name $script:PTWJournalName -Data ([ordered]@{ SchemaVersion = 1; Entries = $entries })
             Write-PTWDetail "JOURNAL recorded previous value of $psPath\$Name (existed: $($record.Existed))"
@@ -1132,6 +1139,58 @@ function Remove-PTWJournalEntry {
     $script:PTWJournalCacheLoaded = $false
 }
 
+# A write failed after its previous value was recorded: drop the record, or Restore would try to write the
+# value back to the same key, fail again and report an error for something that never changed.
+function Undo-PTWJournalEntry {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+
+    if ($script:PTWActionKind -ne 'Apply') { return }
+    $psPath = ConvertTo-PSDrivePath $Path
+    $key = Get-PTWJournalKey -Path $psPath -Name $Name
+    $pairId = $script:PTWPairId
+    try {
+        Invoke-PTWStateLock {
+            $entries = @(Read-PTWJournalEntry)
+            $hit = @($entries | Where-Object { $_.Key -eq $key })
+            if ($hit.Count -eq 0) { return }
+            $live = Get-PTWRegistryValueRecord -Path $psPath -Name $Name
+            if ($live.Existed -ne $hit[0].Existed -or [string]$live.Kind -ne [string]$hit[0].Kind -or [string]$live.Value -ne [string]$hit[0].Value) { return }
+            $others = @($hit[0].Users | Where-Object { $_ -and $_ -ne $pairId })
+            if ($others.Count -gt 0) {
+                $hit[0] | Add-Member -NotePropertyName Users -NotePropertyValue $others -Force
+                Write-PTWState -Name $script:PTWJournalName -Data ([ordered]@{ SchemaVersion = 1; Entries = $entries })
+                return
+            }
+            $kept = @($entries | Where-Object { $_.Key -ne $key })
+            if ($kept.Count -eq 0) { Remove-PTWState -Name $script:PTWJournalName }
+            else { Write-PTWState -Name $script:PTWJournalName -Data ([ordered]@{ SchemaVersion = 1; Entries = $kept }) }
+        }
+    } catch {
+        Write-Warning "Could not update the saved registry values: $($_.Exception.Message)"
+    }
+    $script:PTWJournalSeen.Remove($key)
+    $script:PTWJournalCacheLoaded = $false
+}
+
+function Remove-PTWJournalUser {
+    param([Parameter(Mandatory)][string]$Key, [Parameter(Mandatory)][string]$User)
+
+    $target = $Key
+    $who = $User
+    try {
+        Invoke-PTWStateLock {
+            $entries = @(Read-PTWJournalEntry)
+            $hit = @($entries | Where-Object { $_.Key -eq $target })
+            if ($hit.Count -eq 0) { return }
+            $hit[0] | Add-Member -NotePropertyName Users -NotePropertyValue @(@($hit[0].Users | Where-Object { $_ -and $_ -ne $who })) -Force
+            Write-PTWState -Name $script:PTWJournalName -Data ([ordered]@{ SchemaVersion = 1; Entries = $entries })
+        }
+    } catch {
+        Write-Warning "Could not update the saved registry values: $($_.Exception.Message)"
+    }
+    $script:PTWJournalCacheLoaded = $false
+}
+
 # Restore side: returns $true when the key had a record, which was put back instead of the caller's value.
 # A record is consumed only after it was restored, so a failed restore can be retried.
 function Invoke-PTWJournalRestore {
@@ -1152,6 +1211,15 @@ function Invoke-PTWJournalRestore {
     }
     $entry = @($script:PTWJournalCache | Where-Object { $_.Key -eq $key }) | Select-Object -First 1
     if (-not $entry) { return $false }
+
+    # Another applied toggle writes this value too: keep the record (and the value) until it is restored.
+    $others = @($entry.Users | Where-Object { $_ -and $_ -ne $script:PTWPairId })
+    if ($script:PTWPairId -and $others.Count -gt 0) {
+        Remove-PTWJournalUser -Key $key -User $script:PTWPairId
+        $script:PTWJournalRestored[$key] = $true
+        Write-PTWDetail "JOURNAL kept the previous value of ${Path}\${Name}: still used by $($others -join ', ')"
+        return $true
+    }
 
     $errorsBefore = $script:PTWErrorCount
     Restore-PTWRegistryEntry -Entry $entry
@@ -1459,6 +1527,111 @@ function Restore-PTWFeatureState {
         if ($saved.ContainsKey($name) -and $script:PTWErrorCount -eq $errorsBefore) { $done.Add($name) }
     }
     if ($done.Count -gt 0) { Remove-PTWStateItem -StateName 'optional-features.json' -Keys $done.ToArray() }
+}
+#endregion
+
+#region Power plan settings (powercfg)
+# powercfg values belong to one power plan. Apply records the value the active plan had (AC and DC);
+# Restore Default puts it back on that same plan, and writes the documented default only without a record.
+function Get-PTWActivePowerScheme {
+    $active = & powercfg.exe /getactivescheme 2>$null
+    if ("$active" -match '([0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12})') { return $Matches[1] }
+    return $null
+}
+
+# The current index of one setting on one plan, or $null when the plan does not have that setting.
+function Get-PTWPowerIndex {
+    param([string]$Scheme, [string]$Sub, [string]$Setting, [ValidateSet('AC', 'DC')][string]$Source)
+    $text = & powercfg.exe /query $Scheme $Sub $Setting 2>$null
+    foreach ($line in $text) {
+        if ("$line" -match "Current $Source Power Setting Index:\s*0x([0-9A-Fa-f]+)") { return [Convert]::ToInt32($Matches[1], 16) }
+    }
+    return $null
+}
+
+function Invoke-PTWPowerCfgSet {
+    param([string]$Scheme, [string]$Sub, [string]$Setting, [string]$Source, [int]$Value)
+    $verb = if ($Source -eq 'AC') { '/setacvalueindex' } else { '/setdcvalueindex' }
+    & powercfg.exe $verb $Scheme $Sub $Setting $Value 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "powercfg $verb $Scheme $Sub $Setting $Value failed with exit code $LASTEXITCODE" }
+}
+
+function Set-PTWPowerSetting {
+    param([Parameter(Mandatory)][string]$Sub, [Parameter(Mandatory)][string]$Setting, [Parameter(Mandatory)][int]$Value)
+
+    $scheme = Get-PTWActivePowerScheme
+    if (-not $scheme) { throw 'The active power plan could not be read.' }
+    foreach ($source in 'AC', 'DC') {
+        $current = Get-PTWPowerIndex -Scheme $scheme -Sub $Sub -Setting $Setting -Source $source
+        if ($null -ne $current -and $current -ne $Value) {
+            Save-PTWPreviousState -StateName 'powercfg-values.json' -Key "$scheme|$Sub|$Setting|$source" -Data @{ Scheme = $scheme; Sub = $Sub; Setting = $Setting; Source = $source; Index = $current }
+        }
+        Invoke-PTWPowerCfgSet -Scheme $scheme -Sub $Sub -Setting $Setting -Source $source -Value $Value
+    }
+    & powercfg.exe /setactive $scheme 2>&1 | Out-Null
+}
+
+# -DefaultValue: written on the active plan when nothing was recorded; omit it to change nothing then.
+function Restore-PTWPowerSetting {
+    param([Parameter(Mandatory)][string]$Sub, [Parameter(Mandatory)][string]$Setting, $DefaultValue = $null)
+
+    $saved = @(Get-PTWPreviousState -StateName 'powercfg-values.json' | Where-Object { $_.Sub -eq $Sub -and $_.Setting -eq $Setting })
+    $done = New-Object System.Collections.Generic.List[string]
+    $plans = @{}
+    foreach ($item in $saved) {
+        $exists = & powercfg.exe /list 2>$null | Select-String -SimpleMatch ([string]$item.Scheme)
+        if (-not $exists) { $done.Add([string]$item.Key); continue }
+        Invoke-PTWPowerCfgSet -Scheme ([string]$item.Scheme) -Sub $Sub -Setting $Setting -Source ([string]$item.Source) -Value ([int]$item.Index)
+        $plans[[string]$item.Scheme] = $true
+        $done.Add([string]$item.Key)
+    }
+    if ($saved.Count -eq 0 -and $null -ne $DefaultValue) {
+        $scheme = Get-PTWActivePowerScheme
+        if (-not $scheme) { throw 'The active power plan could not be read.' }
+        foreach ($source in 'AC', 'DC') { Invoke-PTWPowerCfgSet -Scheme $scheme -Sub $Sub -Setting $Setting -Source $source -Value ([int]$DefaultValue) }
+        $plans[$scheme] = $true
+    }
+    $active = Get-PTWActivePowerScheme
+    if ($active -and $plans.ContainsKey($active)) { & powercfg.exe /setactive $active 2>&1 | Out-Null }
+    if ($done.Count -gt 0) { Remove-PTWStateItem -StateName 'powercfg-values.json' -Keys $done.ToArray() }
+}
+#endregion
+
+#region Audit subcategories
+# The setting an audit subcategory had ('No Auditing', 'Success', 'Failure', 'Success and Failure').
+function Get-PTWAuditSetting {
+    param([Parameter(Mandatory)][string]$Subcategory)
+    $row = @(& auditpol.exe /get /subcategory:"$Subcategory" /r 2>$null | ConvertFrom-Csv) | Select-Object -First 1
+    if (-not $row) { return $null }
+    return [string]$row.'Inclusion Setting'
+}
+
+# Apply side, before success auditing is switched on: record what the subcategory had.
+function Save-PTWAuditSetting {
+    param([Parameter(Mandatory)][string]$Subcategory)
+    if ($script:PTWActionKind -ne 'Apply') { return }
+    $current = Get-PTWAuditSetting -Subcategory $Subcategory
+    if ($current -and $current -notmatch 'Success') {
+        Save-PTWPreviousState -StateName 'audit-subcategories.json' -Key $Subcategory -Data @{ Setting = $current }
+    }
+}
+
+# Restore side: put the recorded setting back; without a record switch success auditing off, as before.
+# Returns the auditpol exit code.
+function Restore-PTWAuditSetting {
+    param([Parameter(Mandatory)][string]$Subcategory)
+    $saved = @(Get-PTWPreviousState -StateName 'audit-subcategories.json' | Where-Object { $_.Key -eq $Subcategory }) | Select-Object -First 1
+    if ($saved) {
+        $setting = [string]$saved.Setting
+        $success = if ($setting -match 'Success') { 'enable' } else { 'disable' }
+        $failure = if ($setting -match 'Failure') { 'enable' } else { 'disable' }
+        & auditpol.exe /set /subcategory:"$Subcategory" /success:$success /failure:$failure 2>&1 | Out-Null
+    } else {
+        & auditpol.exe /set /subcategory:"$Subcategory" /success:disable 2>&1 | Out-Null
+    }
+    $code = $LASTEXITCODE
+    if ($saved -and $code -eq 0) { Remove-PTWStateItem -StateName 'audit-subcategories.json' -Keys @($Subcategory) }
+    return $code
 }
 #endregion
 

@@ -227,7 +227,7 @@ switch ($Action.ToLowerInvariant()) {
         try {
             # Not every machine has this PCIe power setting (virtual machines, some laptops): not worth failing the rest.
             try {
-                Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', 'SUB_PCIE', 'EXPRESS', '0')
+                Set-PTWPowerSetting -Sub 'SUB_PCIE' -Setting 'EXPRESS' -Value 0
             } catch {
                 Write-Output "[!] PCIe Link State Power Management could not be set: $($_.Exception.Message)"
             }
@@ -260,6 +260,7 @@ switch ($Action.ToLowerInvariant()) {
         $markerPath = "HKCU:\Software\PleaseTweakWindows"
         # Same verified-import helper the registry-apply rollback uses for this file.
         if (Import-LocalRegistryFile -FileName "Registry-Defaults.reg") {
+            try { Restore-PTWPowerSetting -Sub 'SUB_PCIE' -Setting 'EXPRESS' } catch { Write-Output "[!] PCIe Link State Power Management could not be restored: $($_.Exception.Message)"; $script:PTWErrorCount++ }
             # Values the user had set before Apply replace the documented defaults just imported.
             Restore-PTWRegFileValue -RegFile (Join-Path $PSScriptRoot 'regs\Registry-Optimize.reg')
             Remove-ClassicContextMenuOverride
@@ -336,9 +337,7 @@ switch ($Action.ToLowerInvariant()) {
         $usbSub = '2a737441-1930-4402-8d77-b2bebba308a3'
         $usbSetting = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'
         try {
-            Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '0')
-            Invoke-PowerCfg -Arguments @('/setdcvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '0')
-            Invoke-PowerCfg -Arguments @('/setactive', 'SCHEME_CURRENT')
+            Set-PTWPowerSetting -Sub $usbSub -Setting $usbSetting -Value 0
         } catch {
             Write-Output "[-] ERROR: Could not disable USB selective suspend: $($_.Exception.Message)"
             exit 1
@@ -352,9 +351,7 @@ switch ($Action.ToLowerInvariant()) {
         $usbSub = '2a737441-1930-4402-8d77-b2bebba308a3'
         $usbSetting = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'
         try {
-            Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '1')
-            Invoke-PowerCfg -Arguments @('/setdcvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '1')
-            Invoke-PowerCfg -Arguments @('/setactive', 'SCHEME_CURRENT')
+            Restore-PTWPowerSetting -Sub $usbSub -Setting $usbSetting -DefaultValue 1
         } catch {
             Write-Output "[-] ERROR: Could not restore USB selective suspend: $($_.Exception.Message)"
             exit 1

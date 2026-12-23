@@ -95,6 +95,7 @@ $UserScenarios = @{
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
 $script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+$script:Touched = @{}
 $script:Results = New-Object System.Collections.Generic.List[object]
 function Add-Result {
     param([string]$Case, [string]$Variant, [ValidateSet('PASS', 'FAIL', 'SKIP')][string]$Status, [string]$Detail = '')
@@ -550,6 +551,15 @@ function Test-Unsupported {
     return [bool]($Result.Output -match $script:UnsupportedPattern)
 }
 
+# Registry values that differ between two snapshots.
+function Get-ChangedKey {
+    param([hashtable]$Before, [hashtable]$After)
+    return @(@($Before.Keys) + @($After.Keys) | Sort-Object -Unique | Where-Object {
+            $_ -match '^HK(LM|CU)\\' -and -not $_.EndsWith('|<key>') -and -not $script:Noise.ContainsKey($_) -and
+            $_ -notmatch $script:IgnorePattern -and $Before[$_] -ne $After[$_]
+        })
+}
+
 # --- The tests -------------------------------------------------------------------------------------
 function Test-Case {
     param($Case)
@@ -588,6 +598,7 @@ function Test-Case {
             return
         }
         Write-Host "    Apply changed $($changed.Count) settings"
+        $script:Touched[$Case.Apply] = @{ Case = $Case; After = $s1; Keys = @(Get-ChangedKey -Before $s0 -After $s1) }
 
         $r2 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
         $s1b = Get-FullSnapshot -Slow:$slow
@@ -751,8 +762,79 @@ foreach ($c in $selected) {
     if ($Excluded.ContainsKey($c.Apply)) { $reason = $Excluded[$c.Apply] }
     elseif ($Excluded.ContainsKey($c.Revert)) { $reason = $Excluded[$c.Revert] }
     if ($reason) { Add-Result "$($c.Apply) <-> $($c.Revert)" 'all' 'SKIP' "left out: $reason"; continue }
-    if ($sw.Elapsed.TotalMinutes -gt 17) { Add-Result "$($c.Apply) <-> $($c.Revert)" 'all' 'SKIP' 'left out: time budget used up'; continue }
+    if ($sw.Elapsed.TotalMinutes -gt 16) { Add-Result "$($c.Apply) <-> $($c.Revert)" 'all' 'SKIP' 'left out: time budget used up'; continue }
     Test-Case -Case $c
+}
+
+# Two tweaks that write the same registry value: restoring one must leave the value to the other, and the
+# value from before the first Apply comes back after the last Restore (tested in both orders).
+function Test-SharedValue {
+    param($X, $Y, [string[]]$Shared, [hashtable]$Tweaked, [string]$Order)
+
+    $first, $second = if ($Order -eq 'XY') { $X, $Y } else { $Y, $X }
+    $name = "$($X.Apply) + $($Y.Apply), restoring $($first.Apply) first"
+    Write-Host "::group::shared values $name"
+    $s0 = $null
+    try {
+        Reset-State
+        $s0 = Get-FullSnapshot
+        $only = @{}
+        foreach ($k in $Shared) { $only[$k] = $Tweaked[$k] }
+        $injected = @(Set-UserRegistryValue -Base $s0 -Tweaked $only)
+        $start = Get-FullSnapshot
+        $a = Invoke-Ptw -Script $X.ApplyScript -Action $X.Apply -Kind 'apply'
+        $b = Invoke-Ptw -Script $Y.ApplyScript -Action $Y.Apply -Kind 'apply'
+        $both = Get-FullSnapshot
+        $r1 = Invoke-Ptw -Script $first.RevertScript -Action $first.Revert -Kind 'revert'
+        $afterFirst = Get-FullSnapshot
+        $r2 = Invoke-Ptw -Script $second.RevertScript -Action $second.Revert -Kind 'revert'
+        $final = Get-FullSnapshot
+        $from = if ($injected.Count -gt 0) { "from $($injected.Count) values set by the user" } else { 'from Windows defaults' }
+        if ($a.Exit -ne 0 -or $b.Exit -ne 0 -or $r1.Exit -ne 0 -or $r2.Exit -ne 0) {
+            Add-Result $name 'shared values' 'FAIL' "exit codes $($a.Exit) $($b.Exit) $($r1.Exit) $($r2.Exit)"
+        } else {
+            $lost = @($Shared | Where-Object { $afterFirst[$_] -ne $both[$_] } | ForEach-Object { "$_ : $($both[$_]) -> $($afterFirst[$_])" })
+            $stuck = @($Shared | Where-Object { $final[$_] -ne $start[$_] } | ForEach-Object { "$_ : $($start[$_]) -> $($final[$_])" })
+            if ($lost.Count -gt 0) {
+                Add-Result $name 'shared values' 'FAIL' "Restore of $($first.Apply) changed $($lost.Count) values that $($second.Apply) still uses ($from)"
+                $lost | Select-Object -First 10 | ForEach-Object { Write-Host "      $_" }
+            } elseif ($stuck.Count -gt 0) {
+                Add-Result $name 'shared values' 'FAIL' "after both Restores $($stuck.Count) values differ from the start ($from)"
+                $stuck | Select-Object -First 10 | ForEach-Object { Write-Host "      $_" }
+            } else {
+                Add-Result $name 'shared values' 'PASS' "$($Shared.Count) shared values, $from"
+            }
+        }
+    } catch {
+        Add-Result $name 'shared values' 'FAIL' $_.Exception.Message
+    } finally {
+        if ($s0) { Restore-AfterFailure -Baseline $s0 }
+        Write-Host '::endgroup::'
+    }
+}
+
+$names = @($script:Touched.Keys | Sort-Object)
+$overlaps = New-Object System.Collections.Generic.List[object]
+for ($i = 0; $i -lt $names.Count; $i++) {
+    for ($j = $i + 1; $j -lt $names.Count; $j++) {
+        $x = $script:Touched[$names[$i]]
+        $y = $script:Touched[$names[$j]]
+        $common = @($x['Keys'] | Where-Object { $y['Keys'] -contains $_ })
+        if ($common.Count -gt 0) { $overlaps.Add(@{ X = $x; Y = $y; Common = $common }) }
+    }
+}
+Write-Host "Values written by two different tweaks: $($overlaps.Count) overlapping pairs in this part"
+foreach ($o in $overlaps) {
+    Write-Host ("  {0} + {1}: {2}" -f $o.X['Case'].Apply, $o.Y['Case'].Apply, (($o.Common | Select-Object -First 6) -join '; '))
+}
+foreach ($o in $overlaps) {
+    foreach ($order in 'XY', 'YX') {
+        if ($sw.Elapsed.TotalMinutes -gt 19) {
+            Add-Result "$($o.X['Case'].Apply) + $($o.Y['Case'].Apply)" 'shared values' 'SKIP' 'left out: time budget used up'
+            break
+        }
+        Test-SharedValue -X $o.X['Case'] -Y $o.Y['Case'] -Shared $o.Common -Tweaked $o.X['After'] -Order $order
+    }
 }
 
 $pass = @($script:Results | Where-Object Status -EQ 'PASS').Count

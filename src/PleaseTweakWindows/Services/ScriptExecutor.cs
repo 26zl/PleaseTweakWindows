@@ -227,6 +227,11 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
             psi.Environment["PTW_ACTION_KIND"] = kind;
         else
             psi.Environment.Remove("PTW_ACTION_KIND");
+        var pair = GetActionPair(action);
+        if (pair != null)
+            psi.Environment["PTW_ACTION_PAIR"] = pair;
+        else
+            psi.Environment.Remove("PTW_ACTION_PAIR");
         psi.Environment["PTW_LOG_DIR"] = AppPaths.GetLogsDirectory();
         if (!string.IsNullOrWhiteSpace(scriptsBaseDir))
         {
@@ -279,6 +284,24 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
 
     // Buttons that only restore and have no apply counterpart in the catalog.
     private static readonly HashSet<string> RestoreOnlyActionIds = new(StringComparer.Ordinal) { "dns-reset", "services-restore", "smart-optimize-revert", "wu-default" };
+
+    // The Apply action id of a toggle, for both of its directions. Scripts use it to tell which tweaks still need a
+    // recorded value; buttons that restore several tweaks at once have none.
+    private static readonly Lazy<Dictionary<string, string>> ActionPairs = new(() =>
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var sub in new TweakRegistry().GetTweaks().SelectMany(t => t.SubTweaks))
+        {
+            if (string.IsNullOrWhiteSpace(sub.RevertAction) || RestoreOnlyActionIds.Contains(sub.ApplyAction))
+                continue;
+            map[sub.ApplyAction] = sub.ApplyAction;
+            map[sub.RevertAction!] = sub.ApplyAction;
+        }
+        return map;
+    });
+
+    internal static string? GetActionPair(string? action) =>
+        action != null && ActionPairs.Value.TryGetValue(action, out var pair) ? pair : null;
 
     internal static string? GetActionKind(string scriptName, string? action)
     {

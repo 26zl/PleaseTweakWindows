@@ -192,6 +192,7 @@ function Set-BinaryIntegrityHardening {
     Set-RegDword -Path 'HKLM:\SOFTWARE\Microsoft\AMSI' -Name 'FeatureBits' -Value 2
     # Enable command-line capture and the Process Creation audit subcategory.
     Set-RegDword -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' -Name 'ProcessCreationIncludeCmdLine_Enabled' -Value 1
+    Save-PTWAuditSetting -Subcategory '{0CCE922B-69AE-11D9-BED3-505054503030}'
     & auditpol.exe /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable 2>&1 | Out-Null
     $auditpolRc = $LASTEXITCODE
     if ($auditpolRc -ne 0) {

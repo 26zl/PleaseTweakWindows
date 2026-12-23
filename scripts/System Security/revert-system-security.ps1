@@ -151,8 +151,7 @@ function Restore-BinaryIntegrityHardening {
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Cryptography\Wintrust\Config' -Name 'EnableCertPaddingCheck'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Microsoft\AMSI' -Name 'FeatureBits'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' -Name 'ProcessCreationIncludeCmdLine_Enabled'
-    & auditpol.exe /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:disable 2>&1 | Out-Null
-    $auditpolRc = $LASTEXITCODE
+    $auditpolRc = Restore-PTWAuditSetting -Subcategory '{0CCE922B-69AE-11D9-BED3-505054503030}'
     if ($auditpolRc -ne 0) {
         Write-PTWWarning "Could not restore the Process Creation audit subcategory (auditpol exit $auditpolRc)"
         $script:PTWErrorCount++

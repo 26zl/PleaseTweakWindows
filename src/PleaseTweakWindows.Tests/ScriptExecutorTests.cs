@@ -485,6 +485,19 @@ public class ScriptExecutorTests
     }
 
     [Fact]
+    public void ActionPair_IsTheApplyIdForBothDirectionsOfAToggle_AndNullForOneWayButtons()
+    {
+        ScriptExecutor.GetActionPair("telemetry-off").Should().Be("telemetry-off");
+        ScriptExecutor.GetActionPair("telemetry-off-revert").Should().Be("telemetry-off");
+        ScriptExecutor.GetActionPair("dns-reset").Should().BeNull();
+        ScriptExecutor.GetActionPair("wu-default").Should().BeNull();
+        ScriptExecutor.GetActionPair("dns-google").Should().BeNull();
+        ScriptExecutor.GetActionPair(null).Should().BeNull();
+        ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\revert-privacy.ps1", "telemetry-off-revert")
+            .Environment["PTW_ACTION_PAIR"].Should().Be("telemetry-off");
+    }
+
+    [Fact]
     public void BuildPsi_PassesTheActionKindToTheScript()
     {
         ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\privacy.ps1", "telemetry-off")
