@@ -36,6 +36,24 @@ the CycloneDX SBOM of each version are published on the
 
 ### Fixed
 
+- Restore Default puts back what was there before Apply. The first Apply records, in the
+  administrator-only state folder, whether each registry value existed and its type and data; Restore
+  Default writes exactly that back (or deletes a value or key that Apply created), a second Apply never
+  replaces the record, and without a record the old documented defaults are used as before. The
+  same is done for optional Windows features, Windows capabilities, telemetry scheduled tasks,
+  hibernation, the active power plan, Reserved Storage, network adapter bindings and the
+  SMB signing/encryption settings. The app tells the script which direction it runs in with
+  `PTW_ACTION_KIND`.
+- Smart network optimization keeps one merged restore record, so a second Apply can no longer replace
+  the original adapter settings with its own result.
+- NetBIOS over TCP/IP is set through the registry helpers, so it is journaled and reverted.
+- Restore Default for Defender also resets `CheckForSignaturesBeforeRunningScan` and
+  `EnableConvertWarnToBlock`, which Apply changed but Restore never did.
+- Restore steps that failed in the network, privacy and hibernation reverts were logged only at
+  verbose level, so the UI reported success; they now count as errors.
+- Accessibility: the search box, the update banner buttons and each tweak's progress spinner have
+  screen reader names, the update notice is a polite live region, and the log can be scrolled with
+  the keyboard.
 - Restore Default for the account lockout policy puts back the threshold, duration and window that
   were set before Apply (read with `secedit`, so the Windows display language does not matter) instead
   of always writing 10/10/10. Without a saved record it still falls back to those defaults.
