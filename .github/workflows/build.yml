@@ -518,10 +518,12 @@ jobs:
             args: "-Group 'Network Security' -Part 5/5"
           - name: system security
             args: "-Group 'System Security'"
-          - name: defender, exploit protection, device guard, edge 1/2
-            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 1/2"
-          - name: defender, exploit protection, device guard, edge 2/2
-            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 2/2"
+          - name: defender, exploit protection, device guard, edge 1/3
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 1/3"
+          - name: defender, exploit protection, device guard, edge 2/3
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 2/3"
+          - name: defender, exploit protection, device guard, edge 3/3
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 3/3"
           - name: debloat, performance, gaming, network 1/2
             args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations' -Part 1/2"
           - name: debloat, performance, gaming, network 2/2

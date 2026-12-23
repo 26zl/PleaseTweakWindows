@@ -727,6 +727,8 @@ function Test-Case {
         }
         # Restore of DoH removes the encrypted-DNS templates and leaves the DNS servers on purpose (it says so).
         if ($Case.Apply -eq 'doh-enable') { foreach ($k in (@($s0.Keys) + @($s2.Keys))) { if ($k -match '^dns\||\|NameServer$') { $allow[$k] = $true } } }
+        # "0" (not configured) of the threat default actions cannot be set with Set-MpPreference, by anyone.
+        foreach ($k in @($s0.Keys)) { if ($k -match '^mp\|defender\.(Low|Moderate|High|Severe)ThreatDefaultAction$' -and $s0[$k] -eq '0') { $allow[$k] = $true } }
         # wu-default never brings back a stop or pause, even when it was there before Apply (rule of the app).
         if ($Case.Revert -eq 'wu-default') { foreach ($k in @($s0.Keys)) { if ($k -match 'WindowsUpdate\\AU\|(AUOptions|NoAutoUpdate)$' -and -not $s2.ContainsKey($k)) { $allow[$k] = $true } } }
         $left = Compare-Snapshot -Before $s0 -After $s2 -Allow $allow
