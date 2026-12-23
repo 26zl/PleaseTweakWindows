@@ -61,7 +61,7 @@ function Set-ServiceStartTypeSafe {
     $startValue = switch ($StartupType) { 'Automatic' { 2 } 'Manual' { 3 } 'Disabled' { 4 } }
     $configured = $false
     try {
-        Set-Service -Name $Name -StartupType $StartupType -ErrorAction Stop
+        Set-PTWServiceStartType -Name $Name -StartupType $StartupType
         $configured = $true
     } catch {
         Write-PTWLog "Service '$Name' start-type change failed; trying registry fallback: $($_.Exception.Message)" "WARNING"

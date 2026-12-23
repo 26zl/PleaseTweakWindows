@@ -9,7 +9,6 @@ param([string[]]$Roots = @('scripts', 'tools'))
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $findings = [System.Collections.Generic.List[string]]::new()
-$astNs = 'System.Management.Automation.Language'
 
 foreach ($root in $Roots) {
     $rootPath = Join-Path $repoRoot $root

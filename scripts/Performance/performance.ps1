@@ -48,11 +48,11 @@ if (Test-Path $commonFunctionsPath) {
 }
 
 function Import-LocalRegistryFile {
-    param([string]$FileName)
+    param([string]$FileName, [switch]$Journal)
     $regPath = Join-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath "regs") -ChildPath $FileName
     if (Test-Path $regPath) {
         # Import the verified registry file with failure-aware reg.exe handling.
-        return (Import-RegistryFile -RegFile $regPath)
+        return (Import-RegistryFile -RegFile $regPath -Journal:$Journal)
     }
     # Write-Warning keeps the message out of the boolean return value.
     Write-Warning "Registry file not found: $regPath"
@@ -227,7 +227,7 @@ switch ($Action.ToLowerInvariant()) {
         try {
             Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', 'SUB_PCIE', 'EXPRESS', '0')
             # Throw on import failure so rollback runs and no applied marker is written.
-            if (-not (Import-LocalRegistryFile -FileName "Registry-Optimize.reg")) {
+            if (-not (Import-LocalRegistryFile -FileName "Registry-Optimize.reg" -Journal)) {
                 throw "Registry-Optimize.reg failed its integrity check or reg.exe import"
             }
 
@@ -255,6 +255,8 @@ switch ($Action.ToLowerInvariant()) {
         $markerPath = "HKCU:\Software\PleaseTweakWindows"
         # Same verified-import helper the registry-apply rollback uses for this file.
         if (Import-LocalRegistryFile -FileName "Registry-Defaults.reg") {
+            # Values the user had set before Apply replace the documented defaults just imported.
+            Restore-PTWRegFileValue -RegFile (Join-Path $PSScriptRoot 'regs\Registry-Optimize.reg')
             Remove-ClassicContextMenuOverride
             Restore-LegacyChromeUpdateService
             Write-Output "[+] SUCCESS: Default registry settings restored (restart required)"

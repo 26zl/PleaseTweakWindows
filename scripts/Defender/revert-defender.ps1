@@ -104,6 +104,7 @@ function Restore-DefenderCloudTune {
     }
     # Restore shared cloud settings without lowering the default MAPS reporting level.
     try {
+        Set-PTWMpPreference @{ MAPSReporting = 'Advanced' } -RestoreOnly
         Set-PTWMpPreference @{ SubmitSamplesConsent = 'SendSafeSamples' }
         Set-PTWMpPreference @{ DisableBlockAtFirstSeen = $false }
         Set-PTWMpPreference @{ CloudBlockLevel = 'Default' }
@@ -133,7 +134,7 @@ function Restore-DefenderSandbox {
 # Reverts for the Defender hardening functions.
 
 function Invoke-MpPrefSafe {
-    param([Parameter(Mandatory)][hashtable]$Pref)
+    param([Parameter(Mandatory)][hashtable]$Pref, [switch]$RestoreOnly)
     # Cache the Tamper Protection check before restoring individual preferences.
     if ($null -eq $script:PtwTamperCache) { $script:PtwTamperCache = Test-DefenderTamperProtected }
     if ($script:PtwTamperCache) {
@@ -141,7 +142,7 @@ function Invoke-MpPrefSafe {
         $script:PTWErrorCount++
         return
     }
-    try { Set-PTWMpPreference -Pref $Pref }
+    try { Set-PTWMpPreference -Pref $Pref -RestoreOnly:$RestoreOnly }
     catch {
         Write-PTWLog "Defender revert setting skipped (unsupported on this build): $($Pref.Keys -join ',')" "WARNING"
         $script:PTWErrorCount++
@@ -182,6 +183,12 @@ function Restore-DefenderMaxProtection {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("Microsoft Defender", "Reset max-protection settings to defaults")) { return }
+    # Windows' default for these is what Apply wrote, so they change only when a previous value was recorded.
+    foreach ($name in 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableScriptScanning', 'DisableArchiveScanning',
+        'DisableScanningNetworkFiles', 'DisableEmailScanning', 'DisableRemovableDriveScanning') {
+        Invoke-MpPrefSafe @{ $name = $false } -RestoreOnly
+    }
+    Invoke-MpPrefSafe @{ MAPSReporting = 'Advanced' } -RestoreOnly
     Invoke-MpPrefSafe @{ CloudBlockLevel = 'Default' }
     Invoke-MpPrefSafe @{ CloudExtendedTimeout = 0 }
     Invoke-MpPrefSafe @{ SubmitSamplesConsent = 'SendSafeSamples' }

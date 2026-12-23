@@ -193,7 +193,7 @@ function Get-ActiveAdapter {
 
 #region File Helpers
 function Import-RegistryFile {
-    param([Parameter(Mandatory=$true)][string]$RegFile)
+    param([Parameter(Mandatory=$true)][string]$RegFile, [switch]$Journal)
     Write-PTWDetail "IMPORT registry file: $RegFile"
     if (-not (Test-Path $RegFile)) {
         Write-PTWDetail "  SKIP (file not found)"
@@ -206,6 +206,16 @@ function Import-RegistryFile {
         Write-Warning "Registry file integrity check FAILED for $RegFile. Refusing to import."
         $script:PTWErrorCount++
         return $false
+    }
+
+    if ($Journal) {
+        try {
+            Register-PTWRegFileValue -RegFile $RegFile
+        } catch {
+            Write-Warning "Could not save the current values before importing ${RegFile}: $($_.Exception.Message)"
+            $script:PTWErrorCount++
+            return $false
+        }
     }
 
     # Use reg.exe so registry import failures return a non-zero exit code.
@@ -313,7 +323,8 @@ function Remove-RegValueSafe {
         Write-PTWDetail "  SKIP (key not found - already default)"
         return
     }
-    if ($null -eq (Get-ItemProperty -Path $Path -Name $Name -ErrorAction SilentlyContinue)) {
+    # Get-ItemProperty answers for a missing "(Default)" too, so ask the key for its value names.
+    if (-not (Get-PTWRegistryValueRecord -Path $Path -Name $Name).Existed) {
         Write-PTWDetail "  SKIP (value not found - already default)"
         return
     }
@@ -408,6 +419,29 @@ function Test-DefenderTamperProtected {
     }
 }
 
+# Changes a service's start type. Apply records the Start value first; Restore Default puts the recorded
+# value back (and tells the service manager), and uses the caller's start type only without a record.
+function Set-PTWServiceStartType {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][ValidateSet('Automatic', 'Manual', 'Disabled')][string]$StartupType
+    )
+
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+    $code = switch ($StartupType) { 'Automatic' { 2 } 'Manual' { 3 } 'Disabled' { 4 } }
+    if ($script:PTWActionKind -eq 'Revert') {
+        if (Invoke-PTWJournalRestore -Path $key -Name 'Start') {
+            $restored = (Get-ItemProperty -LiteralPath $key -Name 'Start' -ErrorAction SilentlyContinue).Start
+            $mapped = switch ($restored) { 2 { 'Automatic' } 3 { 'Manual' } 4 { 'Disabled' } default { $null } }
+            if (-not $mapped) { return }
+            $StartupType = $mapped
+        }
+    } elseif ($script:PTWActionKind -eq 'Apply') {
+        Add-PTWJournalEntry -Path $key -Name 'Start' -NewKind DWord -NewValue $code
+    }
+    Set-Service -Name $Name -StartupType $StartupType -ErrorAction Stop
+}
+
 function Disable-ClipboardService {
     foreach ($svcName in @('cbdhsvc')) {
         try {
@@ -416,7 +450,7 @@ function Disable-ClipboardService {
                 if ($svc.Status -ne 'Stopped') {
                     Stop-Service -Name $svcName -Force -ErrorAction Stop
                 }
-                Set-Service -Name $svcName -StartupType Disabled -ErrorAction Stop
+                Set-PTWServiceStartType -Name $svcName -StartupType Disabled
             }
         } catch {
             $script:PTWErrorCount++
@@ -424,21 +458,10 @@ function Disable-ClipboardService {
         }
     }
 
-    try {
-        Get-Service -Name 'cbdhsvc_*' -ErrorAction SilentlyContinue | ForEach-Object {
-            try {
-                if ($_.Status -ne 'Stopped') {
-                    Stop-Service -Name $_.Name -Force -ErrorAction Stop
-                }
-                Set-Service -Name $_.Name -StartupType Disabled -ErrorAction Stop
-            } catch {
-                $script:PTWErrorCount++
-                Write-Warning "Failed to disable service $($_.Name): $($_.Exception.Message)"
-            }
-        }
-    } catch {
-        $script:PTWErrorCount++
-        Write-Warning "Failed to enumerate cbdhsvc_* services: $($_.Exception.Message)"
+    # Per-user instances (cbdhsvc_xxxxx) cannot be reconfigured and are created from the cbdhsvc settings:
+    # stopping the running ones is enough.
+    Get-Service -Name 'cbdhsvc_*' -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Stopped' } | ForEach-Object {
+        try { Stop-Service -Name $_.Name -Force -ErrorAction Stop } catch { Write-Warning "Could not stop $($_.Name): $($_.Exception.Message)" }
     }
 }
 
@@ -482,7 +505,9 @@ function Remove-WindowsCapabilitiesSafe {
 # Apply records the value a preference had before it changed; Restore Default puts that value back and
 # uses the caller's documented default only when nothing was recorded. Throws like Set-MpPreference.
 function Set-PTWMpPreference {
-    param([Parameter(Mandatory)][hashtable]$Pref)
+    # -RestoreOnly: on Restore, only preferences with a record are set (for settings whose documented default is
+    # whatever Apply wrote).
+    param([Parameter(Mandatory)][hashtable]$Pref, [switch]$RestoreOnly)
 
     $names = @($Pref.Keys)
     $before = @{}
@@ -505,10 +530,11 @@ function Set-PTWMpPreference {
             if ($saved.ContainsKey($n) -and $null -ne $saved[$n].Value) {
                 $resolved[$n] = $saved[$n].Value
                 $usedSaved += $n
-            } else {
+            } elseif (-not $RestoreOnly) {
                 $resolved[$n] = $Pref[$n]
             }
         }
+        if ($resolved.Count -eq 0) { return }
     }
 
     try {
@@ -552,8 +578,9 @@ function Enable-ServiceSafe {
         try {
             $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
             if ($svc) {
-                Set-Service -Name $name -StartupType $StartupType -ErrorAction Stop
-                if ($svc.Status -ne 'Running') {
+                Set-PTWServiceStartType -Name $name -StartupType $StartupType
+                $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+                if ($svc.StartType -ne 'Disabled' -and $svc.Status -ne 'Running') {
                     Start-Service -Name $name -ErrorAction Stop
                 }
             }
@@ -1163,6 +1190,90 @@ function Restore-PTWJournalUnderKey {
 function Register-PTWRegistryValue {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Targets)
     foreach ($name in $Targets.Keys) { Add-PTWJournalEntry -Path $Path -Name $name -NewKind DWord -NewValue $Targets[$name] }
+}
+#endregion
+
+#region Registry files (.reg)
+# Values a .reg file writes, as the journal records them. Key deletions ([-HKEY...]) are not listed.
+function Get-PTWRegFileValue {
+    param([Parameter(Mandatory)][string]$RegFile)
+
+    $bytes = [IO.File]::ReadAllBytes($RegFile)
+    $text = if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        [Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+    } else {
+        [Text.Encoding]::UTF8.GetString($bytes)
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $pending = $null
+    foreach ($raw in ($text -split "`r?`n")) {
+        $line = if ($null -ne $pending) { $pending + $raw.Trim() } else { $raw.Trim() }
+        if ($line.EndsWith('\') -and $line -match '=hex') { $pending = $line.Substring(0, $line.Length - 1); continue }
+        $pending = $null
+        $lines.Add($line)
+    }
+
+    $drives = @{ HKEY_LOCAL_MACHINE = 'HKLM:'; HKEY_CURRENT_USER = 'HKCU:'; HKEY_CLASSES_ROOT = 'HKCR:' }
+    $path = $null
+    foreach ($line in $lines) {
+        if ($line -match '^\[(-?)(HKEY_[A-Z_]+)\\?(.*)\]$') {
+            $path = $null
+            if ($Matches[1] -ne '-' -and $drives.ContainsKey($Matches[2])) { $path = "$($drives[$Matches[2]])\$($Matches[3])".TrimEnd('\') }
+            continue
+        }
+        if (-not $path) { continue }
+        if ($line -notmatch '^(@|"((?:[^"\\]|\\.)*)")=(.*)$') { continue }
+        $name = if ($Matches[1] -eq '@') { '(Default)' } else { [regex]::Replace($Matches[2], '\\(.)', '$1') }
+        $data = $Matches[3]
+        $entry = [ordered]@{ Path = $path; Name = $name; Kind = $null; Value = $null; Removal = $false }
+        if ($data -eq '-') {
+            $entry.Removal = $true
+        } elseif ($data -match '^dword:([0-9a-fA-F]{1,8})$') {
+            $entry.Kind = 'DWord'
+            $entry.Value = [BitConverter]::ToInt32([BitConverter]::GetBytes([Convert]::ToUInt32($Matches[1], 16)), 0)
+        } elseif ($data -match '^"((?:[^"\\]|\\.)*)"$') {
+            $entry.Kind = 'String'
+            $entry.Value = [regex]::Replace($Matches[1], '\\(.)', '$1')
+        } elseif ($data -match '^hex(?:\(([0-9a-fA-F]+)\))?:(.*)$') {
+            $type = if ($Matches[1]) { $Matches[1].ToLowerInvariant() } else { '3' }
+            $hex = @($Matches[2] -split ',' | Where-Object { $_.Trim() } | ForEach-Object { [Convert]::ToByte($_.Trim(), 16) })
+            switch ($type) {
+                '3' { $entry.Kind = 'Binary'; $entry.Value = [byte[]]$hex }
+                '2' { $entry.Kind = 'ExpandString'; $entry.Value = [Text.Encoding]::Unicode.GetString([byte[]]$hex).TrimEnd([char]0) }
+                '7' { $entry.Kind = 'MultiString'; $entry.Value = [string[]]@([Text.Encoding]::Unicode.GetString([byte[]]$hex).TrimEnd([char]0) -split "`0" | Where-Object { $_ }) }
+                'b' { $entry.Kind = 'QWord'; $entry.Value = if ($hex.Count -eq 8) { [BitConverter]::ToInt64([byte[]]$hex, 0) } else { $null } }
+                default { $entry.Kind = $null }
+            }
+        }
+        [pscustomobject]$entry
+    }
+}
+
+# Apply side of a .reg import: record what each value holds before the file overwrites it.
+function Register-PTWRegFileValue {
+    param([Parameter(Mandatory)][string]$RegFile)
+
+    if ($script:PTWActionKind -ne 'Apply') { return }
+    foreach ($v in @(Get-PTWRegFileValue -RegFile $RegFile)) {
+        if ($v.Removal) {
+            Add-PTWJournalEntry -Path $v.Path -Name $v.Name -Removal
+        } elseif ($v.Kind -and $null -ne $v.Value) {
+            Add-PTWJournalEntry -Path $v.Path -Name $v.Name -NewKind $v.Kind -NewValue $v.Value
+        } else {
+            Add-PTWJournalEntry -Path $v.Path -Name $v.Name
+        }
+    }
+}
+
+# Restore side: after the documented defaults were imported, put back the values that were recorded for
+# the file Apply imported.
+function Restore-PTWRegFileValue {
+    param([Parameter(Mandatory)][string]$RegFile)
+
+    if ($script:PTWActionKind -ne 'Revert') { return }
+    foreach ($v in @(Get-PTWRegFileValue -RegFile $RegFile)) {
+        [void](Invoke-PTWJournalRestore -Path $v.Path -Name $v.Name)
+    }
 }
 #endregion
 

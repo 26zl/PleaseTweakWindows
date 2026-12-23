@@ -53,20 +53,7 @@ function Repair-ClipboardDataDisable {
     # cbdhsvc is usually Demand/Manual and starts when needed
     Enable-ServiceSafe -Names @('cbdhsvc') -StartupType 'Manual'
 
-    # Also handle per-user cbdhsvc_* instances
-    try {
-        Get-Service -Name 'cbdhsvc_*' -ErrorAction SilentlyContinue | ForEach-Object {
-            try {
-                Set-Service -Name $_.Name -StartupType Manual -ErrorAction Stop
-                if ($_.Status -ne 'Running') { Start-Service -Name $_.Name -ErrorAction Stop }
-            } catch {
-                Write-PTWWarning "Failed to reset clipboard service $($_.Name): $($_.Exception.Message)"
-                $script:PTWErrorCount++
-            }
-        }
-    } catch {
-        Write-Verbose "Failed to enumerate per-user clipboard services."
-    }
+    # Per-user cbdhsvc_* instances cannot be reconfigured; Windows creates them from cbdhsvc when needed.
 
     Write-PTWLog "Repair attempted: clipboard services set back to Manual" "SUCCESS"
 }
@@ -305,7 +292,15 @@ function Restore-PowerShellAuditLogging {
         if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             cmd /c rmdir "$transcriptDir" 2>&1 | Out-Null
         } elseif ($existing) {
-            Remove-Item -LiteralPath $transcriptDir -Recurse -Force -ErrorAction Stop
+            # This script's own transcript (policy was active when it started) is open and cannot be deleted yet.
+            Get-ChildItem -LiteralPath $transcriptDir -Recurse -Force -File -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $transcriptDir -Recurse -Force -ErrorAction SilentlyContinue
+            $open = @(Get-ChildItem -LiteralPath $transcriptDir -Recurse -Force -File -ErrorAction SilentlyContinue)
+            if ($open.Count -gt 0) {
+                Write-PTWWarning "$($open.Count) transcript file(s) are still open, probably this script's own; delete $transcriptDir later."
+                return
+            }
         }
         if (Test-Path -LiteralPath $transcriptDir) {
             throw 'The transcript directory still exists after deletion.'

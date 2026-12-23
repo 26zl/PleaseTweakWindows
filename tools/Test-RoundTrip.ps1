@@ -25,6 +25,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 Set-StrictMode -Off
+$script:Config = @{ RepoRoot = $RepoRoot; TimeoutSeconds = $ScriptTimeoutSeconds }
 
 # --- What is left out, and why -------------------------------------------------------------------
 $Excluded = @{
@@ -90,6 +91,8 @@ $UserScenarios = @{
 }
 
 # --- Helpers ---------------------------------------------------------------------------------------
+# Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
 $script:Results = New-Object System.Collections.Generic.List[object]
 function Add-Result {
     param([string]$Case, [string]$Variant, [ValidateSet('PASS', 'FAIL', 'SKIP')][string]$Status, [string]$Detail = '')
@@ -105,9 +108,9 @@ $logDir = Join-Path $stage 'logs'
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 # --- Case list from the app's own catalog ----------------------------------------------------------
-function Get-Cases {
+function Get-Case {
     $cases = New-Object System.Collections.Generic.List[object]
-    $catalog = Join-Path $RepoRoot 'src\PleaseTweakWindows\Services\Categories'
+    $catalog = Join-Path $script:Config.RepoRoot 'src\PleaseTweakWindows\Services\Categories'
     foreach ($file in Get-ChildItem -LiteralPath $catalog -Filter '*Category.cs') {
         $text = [IO.File]::ReadAllText($file.FullName)
         $scripts = @([regex]::Matches($text, '\$"([^"]+\.ps1)"') | ForEach-Object { $_.Groups[1].Value.Replace('{S}', '\') })
@@ -167,7 +170,7 @@ function Invoke-Ptw {
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     $timedOut = $false
-    if (-not $p.WaitForExit($ScriptTimeoutSeconds * 1000)) {
+    if (-not $p.WaitForExit($script:Config.TimeoutSeconds * 1000)) {
         $timedOut = $true
         & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
         [void]$p.WaitForExit(10000)
@@ -185,7 +188,7 @@ function Reset-State {
 function Initialize-Stage {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Path $scriptsDir, $stateDir, $logDir, (Join-Path $scriptsDir '.runtime') -Force | Out-Null
-    Copy-Item -Path (Join-Path $RepoRoot 'scripts\*') -Destination $scriptsDir -Recurse -Force
+    Copy-Item -Path (Join-Path $script:Config.RepoRoot 'scripts\*') -Destination $scriptsDir -Recurse -Force
     & icacls.exe $stateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 }
 
@@ -214,7 +217,12 @@ function Add-RegKey {
         $Snap["$Hive\$Sub|<key>"] = 'present'
         foreach ($name in $key.GetValueNames()) {
             if ($OnlyValues -and ($OnlyValues -notcontains $name)) { continue }
-            try { $Snap["$Hive\$Sub|$name"] = Format-RegValue -Key $key -Name $name } catch { Write-Verbose "skip $Sub $name" }
+            try {
+                $text = Format-RegValue -Key $key -Name $name
+                # An empty NameServer is the same as none (Windows leaves it behind after "reset to DHCP").
+                if ($name -eq 'NameServer' -and $text -eq 'String:') { continue }
+                $Snap["$Hive\$Sub|$name"] = $text
+            } catch { Write-Verbose "skip $Sub $name" }
         }
         if ($Depth -gt 0 -and -not $OnlyValues) {
             foreach ($child in $key.GetSubKeyNames()) {
@@ -226,7 +234,7 @@ function Add-RegKey {
     } finally { $key.Close() }
 }
 
-function Get-RegistryRoots {
+function Get-RegistryRoot {
     $roots = @{}
     $fixed = @(
         @('HKLM', 'SOFTWARE\Policies', 8), @('HKCU', 'Software\Policies', 8), @('HKLM', 'SOFTWARE\WOW6432Node\Policies', 8),
@@ -242,7 +250,7 @@ function Get-RegistryRoots {
     )
     foreach ($f in $fixed) { $roots["$($f[0])|$($f[1])"] = [pscustomobject]@{ Hive = $f[0]; Sub = $f[1]; Depth = $f[2] } }
 
-    $scriptFiles = Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'scripts') -Recurse -File -Include *.ps1
+    $scriptFiles = Get-ChildItem -LiteralPath (Join-Path $script:Config.RepoRoot 'scripts') -Recurse -File -Include *.ps1
     foreach ($file in $scriptFiles) {
         $text = [IO.File]::ReadAllText($file.FullName)
         foreach ($m in [regex]::Matches($text, '(HKLM|HKCU):\\([^''"\r\n`,;)]+)')) {
@@ -259,7 +267,7 @@ function Get-RegistryRoots {
             if (-not $roots.ContainsKey($k)) { $roots[$k] = [pscustomobject]@{ Hive = $hive; Sub = $sub; Depth = $depth } }
         }
     }
-    foreach ($reg in Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'scripts') -Recurse -File -Include *.reg) {
+    foreach ($reg in Get-ChildItem -LiteralPath (Join-Path $script:Config.RepoRoot 'scripts') -Recurse -File -Include *.reg) {
         $lines = $null
         try { $lines = [IO.File]::ReadAllLines($reg.FullName, [Text.Encoding]::Unicode) } catch { continue }
         if ($lines.Count -gt 0 -and $lines[0] -notmatch 'Windows Registry Editor') { $lines = [IO.File]::ReadAllLines($reg.FullName) }
@@ -359,7 +367,7 @@ function Get-FullSnapshot {
     $snap['power|hibernate-available'] = [string](& powercfg.exe /a 2>$null | Select-String -SimpleMatch 'Hibernate' | Select-Object -First 1)
 
     try {
-        foreach ($t in Get-ScheduledTask -ErrorAction Stop) { $snap["task|$($t.TaskPath)$($t.TaskName)"] = [string]$t.State }
+        foreach ($t in Get-ScheduledTask -ErrorAction Stop) { $snap["task|$($t.TaskPath)$($t.TaskName)"] = if ($t.State -eq 'Disabled') { 'Disabled' } else { 'Enabled' } }
     } catch { $snap['task|unavailable'] = 'x' }
 
     try {
@@ -393,11 +401,18 @@ function Get-Noise {
 }
 
 function Compare-Snapshot {
-    param([hashtable]$Before, [hashtable]$After, [string]$Prefix = '')
+    param([hashtable]$Before, [hashtable]$After, [string]$Prefix = '', [hashtable]$Allow)
     $diff = New-Object System.Collections.Generic.List[string]
     $keys = @($Before.Keys) + @($After.Keys) | Sort-Object -Unique
+    # A domain that could not be read in one of the two snapshots is not compared.
+    $blind = @($keys | Where-Object { $_.EndsWith('|unavailable') } | ForEach-Object { $_.Split('|')[0] + '|' } | Sort-Object -Unique)
     foreach ($k in $keys) {
-        if ($script:Noise.ContainsKey($k)) { continue }
+        if ($script:Noise.ContainsKey($k) -or $k -match $script:IgnorePattern) { continue }
+        if ($Allow -and $Allow.ContainsKey($k)) { continue }
+        $skipDomain = $false
+        foreach ($b in $blind) { if ($k.StartsWith($b)) { $skipDomain = $true } }
+        if ($skipDomain) { continue }
+        if ($k.EndsWith('|<key>')) { continue }
         if ($Prefix -and -not $k.StartsWith($Prefix)) { continue }
         $b = $Before[$k]
         $a = $After[$k]
@@ -406,6 +421,12 @@ function Compare-Snapshot {
         elseif ($b -ne $a) { $diff.Add("~ $k : $b -> $a") }
     }
     return , $diff
+}
+
+# Registry keys left behind empty after Restore: harmless, shown for information only.
+function Get-LeftKey {
+    param([hashtable]$Before, [hashtable]$After)
+    return @($After.Keys | Where-Object { $_.EndsWith('|<key>') -and -not $Before.ContainsKey($_) -and $_ -notmatch $script:IgnorePattern } | Sort-Object)
 }
 
 function Show-Diff {
@@ -486,7 +507,7 @@ function Reset-DnsToDhcp {
 }
 
 # Values Apply changed, as the user's own different setting: a third value for numbers and text.
-function Set-UserRegistryValues {
+function Set-UserRegistryValue {
     param([hashtable]$Base, [hashtable]$Tweaked)
     $injected = New-Object System.Collections.Generic.List[string]
     foreach ($k in $Tweaked.Keys) {
@@ -515,6 +536,13 @@ function Set-UserRegistryValues {
     return $injected
 }
 
+# Output that says the machine cannot do what the tweak asks: the pair is skipped, not failed.
+$script:UnsupportedPattern = 'firmware does not support hibernation|Memory Integrity is not confirmed running|not supported on this (edition|platform|build)'
+function Test-Unsupported {
+    param($Result)
+    return [bool]($Result.Output -match $script:UnsupportedPattern)
+}
+
 # --- The tests -------------------------------------------------------------------------------------
 function Test-Case {
     param($Case)
@@ -528,18 +556,28 @@ function Test-Case {
         $s0 = Get-FullSnapshot -Slow:$slow
         $script:Baseline = Get-MpPreference -ErrorAction SilentlyContinue
 
+        # What the released version's Restore gives from the tweaked state (no record): the documented default.
+        $o1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind ''
+        [void](Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind '')
+        $rOld = Get-FullSnapshot -Slow:$slow
+        Restore-AfterFailure -Baseline $s0
+
         $r1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
         $s1 = Get-FullSnapshot -Slow:$slow
         if ($r1.Exit -ne 0) {
-            Add-Result $name 'apply' 'FAIL' "exit code $($r1.Exit)$(if ($r1.TimedOut) { ' (timed out)' })"
-            Write-Host ($r1.Output -split "`r?`n" | Select-Object -Last 25 | Out-String)
-            Restore-AfterFailure -Case $Case -Baseline $s0
+            if (Test-Unsupported $r1) {
+                Add-Result $name 'apply' 'SKIP' 'the machine does not support this setting'
+            } else {
+                Add-Result $name 'apply' 'FAIL' "exit code $($r1.Exit)$(if ($r1.TimedOut) { ' (timed out)' })"
+                Write-Host ($r1.Output -split "`r?`n" | Select-Object -Last 25 | Out-String)
+            }
+            Restore-AfterFailure -Baseline $s0
             return
         }
         $changed = Compare-Snapshot -Before $s0 -After $s1
         if ($changed.Count -eq 0) {
             Add-Result $name 'round trip' 'SKIP' 'Apply changed nothing this snapshot can see (setting unsupported on this image, or outside the snapshot)'
-            Restore-AfterFailure -Case $Case -Baseline $s0
+            Restore-AfterFailure -Baseline $s0
             return
         }
         Write-Host "    Apply changed $($changed.Count) settings"
@@ -559,8 +597,21 @@ function Test-Case {
 
         $r3 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
         $s2 = Get-FullSnapshot -Slow:$slow
-        $left = Compare-Snapshot -Before $s0 -After $s2
-        if ($r3.Exit -ne 0) {
+        # A value that Apply found already equal to the tweak cannot be told from one an older version wrote:
+        # Restore then gives the documented default, as the released version did.
+        $allow = @{}
+        foreach ($k in (@($s0.Keys) + @($s2.Keys) | Sort-Object -Unique)) {
+            if ($s0[$k] -eq $s1[$k] -and $s2[$k] -ne $s0[$k] -and $s2[$k] -eq $rOld[$k]) { $allow[$k] = $true }
+        }
+        $left = Compare-Snapshot -Before $s0 -After $s2 -Allow $allow
+        $allowed = @(Compare-Snapshot -Before $s0 -After $s2 | Where-Object { $_ -notin $left })
+        if ($allowed.Count -gt 0) {
+            Write-Host "    NOTE: $($allowed.Count) values were already equal to the tweak before Apply; Restore wrote the documented default:"
+            $allowed | Select-Object -First 8 | ForEach-Object { Write-Host "      $_" }
+        }
+        if ($r3.Exit -ne 0 -and (Test-Unsupported $r3)) {
+            Add-Result $name 'restore' 'SKIP' 'the machine does not support restoring this setting'
+        } elseif ($r3.Exit -ne 0) {
             Add-Result $name 'restore' 'FAIL' "Restore exit code $($r3.Exit)"
             Write-Host ($r3.Output -split "`r?`n" | Select-Object -Last 15 | Out-String)
             Show-Diff $left 'after Restore, compared with before Apply'
@@ -570,11 +621,14 @@ function Test-Case {
         } else {
             Add-Result $name 'restore' 'PASS'
         }
-        if ($left.Count -gt 0) { Restore-AfterFailure -Case $Case -Baseline $s0 }
+        $keys = Get-LeftKey -Before $s0 -After $s2
+        if ($keys.Count -gt 0) { Write-Host "    NOTE: $($keys.Count) empty registry keys remain after Restore:"; $keys | Select-Object -First 10 | ForEach-Object { Write-Host "      $_" } }
+        if ($left.Count -gt 0) { Restore-AfterFailure -Baseline $s0 }
 
         # User had set it differently.
         Reset-State
         $scenario = $UserScenarios[$Case.Apply]
+        $skipUser = $false
         $injected = @()
         $userNote = ''
         try {
@@ -582,7 +636,7 @@ function Test-Case {
                 & $scenario.Setup
                 $userNote = $scenario.Note
             }
-            $injected = @(Set-UserRegistryValues -Base $s0 -Tweaked $s1)
+            $injected = @(Set-UserRegistryValue -Base $s0 -Tweaked $s1)
             if ($injected.Count -gt 0) { $userNote = ($userNote + " + $($injected.Count) registry values set to a third value").Trim(' +') }
         } catch {
             Add-Result $name 'user value' 'SKIP' "could not set up the starting point: $($_.Exception.Message)"
@@ -591,6 +645,13 @@ function Test-Case {
         }
         if ($scenario -or $injected.Count -gt 0) {
             $u0 = Get-FullSnapshot -Slow:$slow
+            if ((Compare-Snapshot -Before $s0 -After $u0).Count -eq 0) {
+                Add-Result $name 'user value' 'SKIP' 'the starting point could not be set on this image (no change visible)'
+                if ($scenario) { try { & $scenario.Cleanup } catch { Write-Verbose 'cleanup' } }
+                Restore-AfterFailure -Baseline $s0
+                $skipUser = $true
+            }
+            if (-not $skipUser) {
             $ra = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
             $rr = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
             $u2 = Get-FullSnapshot -Slow:$slow
@@ -605,36 +666,30 @@ function Test-Case {
                 Add-Result $name 'user value' 'PASS' $userNote
             }
             if ($scenario) { try { & $scenario.Cleanup } catch { Write-Host "    cleanup: $($_.Exception.Message)" } }
-            Restore-AfterFailure -Case $Case -Baseline $s0
+            Restore-AfterFailure -Baseline $s0
+            }
         } else {
             Add-Result $name 'user value' 'SKIP' 'no registry value of this tweak can be set to another value safely, and no special starting point'
         }
 
-        # Upgrade: tweaked by the released version, which wrote no record.
+        # Upgrade: tweaked by the released version, which wrote no record. Restore Default must then do what
+        # the released version did (the documented default), not write back the tweaked value as "previous".
         Reset-State
-        $ru = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind ''
-        $t1 = Get-FullSnapshot -Slow:$slow
-        Reset-State
-        $ru2 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
-        $rrr = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
-        $t2 = Get-FullSnapshot -Slow:$slow
-        $tweakedByOld = Compare-Snapshot -Before $s0 -After $t1
-        $stuck = New-Object System.Collections.Generic.List[string]
-        foreach ($d in $tweakedByOld) {
-            $k = ($d -replace '^[+~-] ', '') -replace '( = | \(was | : ).*$', ''
-            if ($script:Noise.ContainsKey($k)) { continue }
-            if ($t2[$k] -eq $t1[$k]) { $stuck.Add("$k stays at $($t1[$k])") }
-        }
-        if ($ru.Exit -ne 0 -or $ru2.Exit -ne 0 -or $rrr.Exit -ne 0) {
-            Add-Result $name 'upgrade' 'FAIL' "exit codes old-apply=$($ru.Exit) apply=$($ru2.Exit) restore=$($rrr.Exit)"
-            Write-Host ((($ru2.Output + $rrr.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
-        } elseif ($stuck.Count -gt 0) {
-            Add-Result $name 'upgrade' 'FAIL' "$($stuck.Count) settings are still at the tweaked value after Restore"
-            $stuck | Select-Object -First 30 | ForEach-Object { Write-Host "      $_" }
+        $o3 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind ''
+        $n1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
+        $n2 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
+        $rNew = Get-FullSnapshot -Slow:$slow
+        $diffUp = Compare-Snapshot -Before $rOld -After $rNew
+        if ($o1.Exit -ne 0 -or $o3.Exit -ne 0 -or $n1.Exit -ne 0 -or $n2.Exit -ne 0) {
+            Add-Result $name 'upgrade' 'FAIL' "exit codes old-apply=$($o1.Exit) apply=$($n1.Exit) restore=$($n2.Exit)"
+            Write-Host ((($n1.Output + $n2.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
+        } elseif ($diffUp.Count -gt 0) {
+            Add-Result $name 'upgrade' 'FAIL' "$($diffUp.Count) settings differ from what the released version's Restore gave"
+            Show-Diff $diffUp 'Restore after an upgrade, compared with the released behaviour'
         } else {
             Add-Result $name 'upgrade' 'PASS'
         }
-        Restore-AfterFailure -Case $Case -Baseline $s0
+        Restore-AfterFailure -Baseline $s0
     } catch {
         Add-Result $name 'harness' 'FAIL' $_.Exception.Message
         Write-Host $_.ScriptStackTrace
@@ -645,13 +700,13 @@ function Test-Case {
 
 # Puts the machine back to the snapshot between tests, so a failure does not spill into the next test.
 function Restore-AfterFailure {
-    param($Case, [hashtable]$Baseline)
+    param([hashtable]$Baseline)
     Reset-State
     try { [void](Restore-RegistryFromSnapshot -Target $Baseline) } catch { Write-Host "    cleanup failed: $($_.Exception.Message)" }
 }
 
 # --- Main ------------------------------------------------------------------------------------------
-$cases = @(Get-Cases)
+$cases = @(Get-Case)
 $selected = New-Object System.Collections.Generic.List[object]
 foreach ($c in $cases) {
     if ($Group.Count -gt 0 -and $Group -notcontains $c.Group) { continue }
@@ -664,7 +719,7 @@ if ($List) { $selected | ForEach-Object { '{0}  {1} <-> {2}' -f $_.Group, $_.App
 $os = Get-CimInstance Win32_OperatingSystem
 Write-Host "OS: $($os.Caption) $($os.Version); PowerShell $($PSVersionTable.PSVersion)"
 Initialize-Stage
-$script:RegRoots = Get-RegistryRoots
+$script:RegRoots = Get-RegistryRoot
 Write-Host "Snapshot roots: $($script:RegRoots.Count) registry roots"
 
 $sw = [Diagnostics.Stopwatch]::StartNew()

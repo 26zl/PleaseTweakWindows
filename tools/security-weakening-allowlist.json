@@ -88,13 +88,13 @@
     {
       "file": "scripts/CommonFunctions.ps1",
       "rule": "exploit-mitigation-off",
-      "match": "'OFF' { Set-ProcessMitigation @target -Disable $m -ErrorAction Stop }",
+      "match": "'OFF' { Set-ProcessMitigation @mitigationTarget -Disable $m -ErrorAction Stop }",
       "reason": "Restore Default puts back a mitigation that was explicitly OFF before Apply, as recorded; it never lowers a mitigation that was not recorded as OFF."
     },
     {
       "file": "scripts/CommonFunctions.ps1",
       "rule": "exploit-mitigation-off",
-      "match": "default { Set-ProcessMitigation @target -Remove -Disable $m -ErrorAction Stop }",
+      "match": "default { Set-ProcessMitigation @mitigationTarget -Remove -Disable $m -ErrorAction Stop }",
       "reason": "Restore Default resets a mitigation to not set (-Remove -Disable, as Microsoft documents) rather than leaving the explicit value Apply wrote; not set means the Windows default."
     }
   ]
