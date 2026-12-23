@@ -634,6 +634,10 @@ function Test-Case {
         $r1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind -Pair $Case.Pair
         $s1 = Get-FullSnapshot -Slow:$slow
         Write-Host ('    saved state after Apply: ' + ((Get-ChildItem -LiteralPath $stateDir -Filter '*.json' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '))
+        $mpState = Join-Path $stateDir 'defender-preferences.json'
+        if (Test-Path -LiteralPath $mpState) {
+            try { Write-Host ('    Defender record: ' + ((@((Get-Content -LiteralPath $mpState -Raw | ConvertFrom-Json).Items) | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; ')) } catch { Write-Host '    Defender record unreadable' }
+        }
         if ($r1.Exit -ne 0) {
             if (Test-Unsupported $r1) {
                 Add-Result $name 'apply' 'SKIP' 'the machine does not support this setting'
@@ -694,7 +698,7 @@ function Test-Case {
         } elseif ($left.Count -gt 0) {
             Add-Result $name 'restore' 'FAIL' "$($left.Count) settings differ from before Apply"
             Show-Diff $left 'after Restore, compared with before Apply'
-            Write-Host ($r1.Output + $r3.Output -split "`r?`n" | Where-Object { $_ -match 'WARN|\[!\]|\[-\]|could not|Could not|FAILED' } | Select-Object -First 12 | Out-String)
+            Write-Host ($r3.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 14 | Out-String)
         } else {
             Add-Result $name 'restore' 'PASS'
         }
@@ -779,7 +783,7 @@ function Test-Case {
         } elseif ($o1.Exit -ne 0 -or $o3.Exit -ne 0 -or $n1.Exit -ne 0 -or $n2.Exit -ne 0) {
             Add-Result $name 'upgrade' 'FAIL' "exit codes old-apply=$($o1.Exit) old-apply-2=$($o3.Exit) apply=$($n1.Exit) restore=$($n2.Exit)"
             foreach ($bad in @($o1, $o3, $n1, $n2) | Where-Object { $_.Exit -ne 0 }) {
-                Write-Host ($bad.Output -split "`r?`n" | Where-Object { $_ -match 'WARN|\[!\]|\[-\]|rror|failed' } | Select-Object -First 12 | Out-String)
+                Write-Host ($bad.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 14 | Out-String)
             }
         } elseif ($diffUp.Count -gt 0) {
             Add-Result $name 'upgrade' 'FAIL' "$($diffUp.Count) settings differ from what the released version's Restore gave"
@@ -883,7 +887,7 @@ function Get-Touch {
         $after = Get-FullSnapshot
         if ($r.Exit -ne 0) {
             Add-Result "$($Case.Apply)" 'cross apply' 'FAIL' "exit code $($r.Exit)"
-            Write-Host ($r.Output -split "`r?`n" | Where-Object { $_ -match 'WARN|\[!\]|\[-\]|rror|failed' } | Select-Object -First 12 | Out-String)
+            Write-Host ($r.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 14 | Out-String)
             return
         }
         $script:Touched[$Case.Apply] = @{ Case = $Case; After = $after; Keys = @(Get-ChangedKey -Before $before -After $after) }

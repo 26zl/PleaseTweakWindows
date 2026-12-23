@@ -384,6 +384,16 @@ function Set-FirewallLoggingEnabled {
     if (-not $PSCmdlet.ShouldProcess("Windows Firewall", "Enable per-profile logging")) { return }
     Write-Output "[*] Enabling per-profile firewall logging..."
     try {
+        foreach ($fwp in Get-NetFirewallProfile -Profile Domain,Private,Public -ErrorAction Stop) {
+            Save-PTWPreviousState -StateName 'firewall-logging.json' -Key ([string]$fwp.Name) -Data @{
+                LogAllowed = [string]$fwp.LogAllowed; LogBlocked = [string]$fwp.LogBlocked
+                LogFileName = [string]$fwp.LogFileName; LogMaxSizeKilobytes = [string]$fwp.LogMaxSizeKilobytes
+            }
+        }
+    } catch {
+        Write-Warning "The current firewall logging settings could not be read, so Restore Default will use the Windows defaults: $($_.Exception.Message)"
+    }
+    try {
         Set-NetFirewallProfile -Profile Domain,Private,Public `
             -LogFileName '%systemroot%\system32\LogFiles\Firewall\pfirewall.log' `
             -LogMaxSizeKilobytes 32767 `

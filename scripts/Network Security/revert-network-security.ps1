@@ -274,13 +274,20 @@ function Restore-FirewallLoggingEnable {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("Windows Firewall", "Revert per-profile logging")) { return }
+    $saved = @{}
+    foreach ($item in @(Get-PTWPreviousState -StateName 'firewall-logging.json')) { $saved[[string]$item.Key] = $item }
     try {
-        Set-NetFirewallProfile -Profile Domain,Private,Public `
-            -LogFileName 'NotConfigured' `
-            -LogMaxSizeKilobytes 4096 `
-            -LogAllowed NotConfigured `
-            -LogBlocked NotConfigured `
-            -ErrorAction Stop
+        foreach ($fwProfile in 'Domain', 'Private', 'Public') {
+            $was = $saved[$fwProfile]
+            $size = if ($was -and [string]$was.LogMaxSizeKilobytes -match '^\d+$') { [int]$was.LogMaxSizeKilobytes } else { 4096 }
+            Set-NetFirewallProfile -Profile $fwProfile `
+                -LogFileName $(if ($was -and $was.LogFileName) { [string]$was.LogFileName } else { 'NotConfigured' }) `
+                -LogMaxSizeKilobytes $size `
+                -LogAllowed $(if ($was -and $was.LogAllowed) { [string]$was.LogAllowed } else { 'NotConfigured' }) `
+                -LogBlocked $(if ($was -and $was.LogBlocked) { [string]$was.LogBlocked } else { 'NotConfigured' }) `
+                -ErrorAction Stop
+        }
+        if ($saved.Count -gt 0) { Remove-PTWStateItem -StateName 'firewall-logging.json' -Keys @($saved.Keys) }
     } catch {
         $script:PTWErrorCount++
         Write-PTWLog "Set-NetFirewallProfile revert failed: $($_.Exception.Message)" "WARNING"

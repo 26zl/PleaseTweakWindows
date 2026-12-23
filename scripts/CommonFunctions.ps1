@@ -489,7 +489,11 @@ function Disable-OptionalFeaturesSafe {
             $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop
             if ($feat -and $feat.State -ne 'Disabled') {
                 Save-PTWPreviousState -StateName 'optional-features.json' -Key $f -Data @{ State = [string]$feat.State }
-                Disable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -ErrorAction Stop | Out-Null
+                # DISM sometimes refuses right after another servicing operation; a short wait is enough.
+                foreach ($try in 1..3) {
+                    try { Disable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -ErrorAction Stop | Out-Null; break }
+                    catch { if ($try -eq 3) { throw }; Start-Sleep -Seconds 5 }
+                }
             }
         } catch {
             Write-Warning "[WARN] Optional feature op failed for ${f}: $($_.Exception.Message)"
@@ -574,10 +578,18 @@ function Set-PTWMpPreference {
 
     if ($script:PTWActionKind -eq 'Apply' -and $before.Count -gt 0) {
         try {
-            # Get-MpPreference can still return the old value right after Set-MpPreference, so do not compare.
+            # Get-MpPreference can return the old value for a moment after Set-MpPreference, so read again before
+            # deciding that a preference did not change.
+            $pending = @($before.Keys | Where-Object { $null -ne $before[$_] -and $before[$_] -isnot [array] })
+            foreach ($try in 1..5) {
+                $after = Get-PTWMpPreferenceRetry
+                $pending = @($pending | Where-Object { [string]$before[$_] -eq [string]$after.$_ })
+                if ($pending.Count -eq 0) { break }
+                Start-Sleep -Seconds 1
+            }
             foreach ($n in $before.Keys) {
                 $old = $before[$n]
-                if ($null -eq $old -or $old -is [array]) { continue }
+                if ($null -eq $old -or $old -is [array] -or $pending -contains $n) { continue }
                 Save-PTWPreviousState -StateName 'defender-preferences.json' -Key $n -Data @{ Value = $old }
             }
         } catch {
