@@ -829,6 +829,72 @@ function Restore-PTWNetworkCategorySnapshot {
 }
 #endregion
 
+#region Account lockout snapshot
+# Read the lockout policy from a secedit export: its keys do not depend on the Windows display language,
+# unlike the text printed by `net accounts`.
+function Get-PTWAccountLockoutPolicy {
+    $cfg = Get-PTWRuntimePath -Name ("lockout-{0}.inf" -f [Guid]::NewGuid().ToString('N'))
+    try {
+        & secedit.exe /export /cfg "$cfg" /areas SECURITYPOLICY 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $cfg)) {
+            throw "secedit export failed (exit $LASTEXITCODE)"
+        }
+        $policy = @{}
+        foreach ($line in (Get-Content -LiteralPath $cfg -ErrorAction Stop)) {
+            if ($line -match '^\s*(LockoutBadCount|ResetLockoutCount|LockoutDuration)\s*=\s*(-?\d+)\s*$') {
+                $policy[$Matches[1]] = [int]$Matches[2]
+            }
+        }
+        if (-not $policy.ContainsKey('LockoutBadCount')) {
+            throw 'the exported policy has no LockoutBadCount value'
+        }
+        return $policy
+    } finally {
+        Remove-Item -LiteralPath $cfg -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Record the lockout policy before the first Apply; an existing record is kept. Throws when it cannot be
+# read or written, so callers stop before changing anything.
+function Save-PTWAccountLockoutSnapshot {
+    $stateName = 'account-lockout.json'
+    if ($null -ne (Read-PTWState -Name $stateName)) { return }
+    $policy = Get-PTWAccountLockoutPolicy
+    Write-PTWState -Name $stateName -Data ([ordered]@{
+        SchemaVersion   = 1
+        CreatedUtc      = [DateTime]::UtcNow.ToString('o')
+        Threshold       = $policy['LockoutBadCount']
+        DurationMinutes = $policy['LockoutDuration']
+        WindowMinutes   = $policy['ResetLockoutCount']
+    })
+}
+
+# Put back the recorded lockout policy. Returns $false when nothing was recorded. The record is deleted
+# only after net.exe accepted the values, so a failed restore can be retried.
+function Restore-PTWAccountLockoutSnapshot {
+    $stateName = 'account-lockout.json'
+    $state = Read-PTWState -Name $stateName
+    if ($null -eq $state) { return $false }
+
+    $netArgs = @("/lockoutthreshold:$([int]$state.Threshold)")
+    # Duration and window are only meaningful (and only exported) while a threshold is set.
+    if ([int]$state.Threshold -gt 0 -and $null -ne $state.DurationMinutes -and $null -ne $state.WindowMinutes) {
+        # secedit reports "until an administrator unlocks" as -1; net.exe expects 0.
+        $duration = [Math]::Max(0, [int]$state.DurationMinutes)
+        $netArgs += "/lockoutduration:$duration"
+        $netArgs += "/lockoutwindow:$([int]$state.WindowMinutes)"
+    }
+    & net.exe accounts @netArgs 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Could not restore the saved account lockout policy (net.exe exit $LASTEXITCODE); the record was kept so Restore Default can be retried."
+        $script:PTWErrorCount++
+        return $true
+    }
+    Remove-PTWState -Name $stateName
+    return $true
+}
+#endregion
+
 #region GPU Registry Helpers
 function Get-GpuClassKeysByVendor {
     param(

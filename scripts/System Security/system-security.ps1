@@ -250,6 +250,13 @@ function Set-AccountLockoutPolicy {
     if (-not $PSCmdlet.ShouldProcess("System", "Apply account lockout policy")) { return }
     Write-Output "[*] Applying account lockout policy (3 bad attempts, 15-minute lockout + window)..."
     Write-Output "[!] WARNING: after 3 failed sign-ins an account (including a local admin) is locked for 15 minutes. Mistyping your password repeatedly will lock you out temporarily."
+    try {
+        Save-PTWAccountLockoutSnapshot
+    } catch {
+        Write-Output "[-] ERROR: could not save the current lockout policy ($($_.Exception.Message)); refusing to change it without a precise rollback"
+        $script:PTWErrorCount++
+        return
+    }
     # Threshold 3 satisfies both DISA STIG WN11-AC-000010 (<=3) and CIS L1 (<=5).
     & net.exe accounts /lockoutthreshold:3 /lockoutduration:15 /lockoutwindow:15 2>&1 | Out-Null
     $netRc = $LASTEXITCODE

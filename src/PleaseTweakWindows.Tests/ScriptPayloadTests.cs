@@ -257,6 +257,30 @@ public class ScriptPayloadTests
             script.Should().Contain(prefix);
     }
 
+    [Fact]
+    public void AccountLockoutApply_SavesThePreviousPolicyBeforeChangingIt()
+    {
+        var body = FunctionBody(ReadEmbedded("System Security/system-security.ps1"), "Set-AccountLockoutPolicy");
+
+        var save = body.IndexOf("Save-PTWAccountLockoutSnapshot", StringComparison.Ordinal);
+        var write = body.IndexOf("net.exe accounts", StringComparison.Ordinal);
+
+        save.Should().BeGreaterThanOrEqualTo(0);
+        write.Should().BeGreaterThan(save, "the lockout policy must be recorded before Apply changes it");
+    }
+
+    [Fact]
+    public void AccountLockoutRevert_RestoresTheSavedPolicyBeforeFallingBackToTheDefault()
+    {
+        var body = FunctionBody(ReadEmbedded("System Security/revert-system-security.ps1"), "Restore-AccountLockoutPolicy");
+
+        var restore = body.IndexOf("Restore-PTWAccountLockoutSnapshot", StringComparison.Ordinal);
+        var fallback = body.IndexOf("net.exe accounts", StringComparison.Ordinal);
+
+        restore.Should().BeGreaterThanOrEqualTo(0);
+        fallback.Should().BeGreaterThan(restore);
+    }
+
     private static string ReadEmbedded(string relativePath)
     {
         var asm = typeof(ScriptExecutor).Assembly;

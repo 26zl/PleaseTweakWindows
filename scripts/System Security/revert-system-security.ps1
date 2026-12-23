@@ -211,7 +211,17 @@ function Restore-AccountLockoutPolicy {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("System", "Revert account lockout policy")) { return }
-    # Restore the Windows 11 account-lockout defaults.
+    try {
+        if (Restore-PTWAccountLockoutSnapshot) {
+            Write-PTWLog "Restored the account lockout policy that was in place before Apply" "SUCCESS"
+            return
+        }
+    } catch {
+        Write-PTWWarning "The saved account lockout policy is unreadable ($($_.Exception.Message)); it was left unchanged."
+        $script:PTWErrorCount++
+        return
+    }
+    # No record: restore the Windows 11 account-lockout defaults.
     & net.exe accounts /lockoutthreshold:10 /lockoutduration:10 /lockoutwindow:10 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-PTWWarning "Could not restore account lockout policy (net.exe exit $LASTEXITCODE)"

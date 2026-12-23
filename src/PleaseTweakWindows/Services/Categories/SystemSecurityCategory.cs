@@ -98,12 +98,12 @@ public sealed partial class TweakRegistry
             },
             new SubTweak("Account lockout policy", SubTweakType.Toggle,
                 "security-account-lockout", "security-account-lockout-revert",
-                "Lock an account for 15 minutes after 3 failed sign-ins (anti brute-force; STIG/CIS threshold). WARNING: repeated password mistakes will temporarily lock you out; Restore Default disables lockout")
+                "Lock an account for 15 minutes after 3 failed sign-ins (anti brute-force; STIG/CIS threshold). WARNING: repeated password mistakes will temporarily lock you out; Restore Default puts back the lockout policy that was set before")
             {
                 Risk = SubTweakRisk.High,
                 Warning =
                     "'{0}' locks an account for 15 minutes after 3 failed sign-ins.\n\n" +
-                    "WARNING: repeatedly mistyping your password — including a local administrator — will lock you out temporarily. Restore Default disables lockout.",
+                    "WARNING: repeatedly mistyping your password — including a local administrator — will lock you out temporarily. Restore Default puts back the lockout policy that was set before.",
             },
             new SubTweak("PowerShell audit logging", SubTweakType.Toggle,
                 "security-powershell-audit", "security-powershell-audit-revert",

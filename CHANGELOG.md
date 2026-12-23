@@ -17,6 +17,10 @@ the CycloneDX SBOM of each version are published on the
 - Microsoft.Extensions.DependencyInjection, Microsoft.Extensions.Logging and
   Microsoft.Extensions.Logging.Abstractions 10.0.10 → 11.0.0 (app and test project).
 - Serilog 4.4.0 → 4.4.1 and Serilog.Extensions.Logging 10.0.0 → 11.0.0.
+- Serilog 4.4.1 → 4.4.2, Serilog.Sinks.File 7.0.0 → 8.0.0, Serilog.Sinks.Console 6.1.1 → 6.1.2,
+  Serilog.Extensions.Logging 11.0.0 → 11.0.1, Microsoft.Extensions.* 11.0.0 → 11.0.1 and
+  Microsoft.NET.Test.Sdk 18.12.0 → 18.13.0, with both `packages.lock.json` files regenerated together.
+  Dependabot now groups the Serilog packages and the test tooling.
 - Test tooling: xunit.v3 3.2.2 → 4.0.3, xunit.runner.visualstudio 3.1.5 → 4.0.1,
   Microsoft.NET.Test.Sdk 18.8.1 → 18.12.0, Moq 4.20.72 → 4.21.0; coverage is collected with
   coverlet.MTP 10.1.0 (was coverlet.collector 10.0.1) for the Microsoft.Testing.Platform runner.
@@ -32,6 +36,9 @@ the CycloneDX SBOM of each version are published on the
 
 ### Fixed
 
+- Restore Default for the account lockout policy puts back the threshold, duration and window that
+  were set before Apply (read with `secedit`, so the Windows display language does not matter) instead
+  of always writing 10/10/10. Without a saved record it still falls back to those defaults.
 - LSA protection and Credential Guard are enabled without the UEFI lock, so Restore Default can
   actually undo them (#47).
 - Restoring network security rebuilds the Workstation service dependency list from the drivers
