@@ -11,6 +11,21 @@ the CycloneDX SBOM of each version are published on the
 ### Added
 
 - This changelog.
+- A CI job (`roundtrip`, `tools/Test-RoundTrip.ps1`) that runs every Apply and Restore Default pair on a
+  Windows runner, started like the app starts the scripts (Windows PowerShell 5.1, same arguments and
+  environment), and compares the machine with a snapshot of the registry, Defender preferences, process
+  mitigations, audit policy, lockout policy, DNS, power plan, scheduled tasks, adapter bindings, SMB
+  settings, boot settings and optional features. It checks Apply, Apply twice, Restore, a value the
+  user had set, and a tweak applied by the released version. A setting the runner cannot do is reported
+  as skipped, never as passed. One more shard tests values that two tweaks from different categories
+  write, in both restore orders.
+- `tools/Test-ParameterShadowing.ps1` (a variable that differs only in case from a parameter overwrites
+  it) and `tools/Test-LocaleParsers.ps1` (the powercfg and auditpol parsers on English and Norwegian
+  output) run in the script validation job.
+- `PTW_ACTION_PAIR`: the app tells a script which toggle it belongs to. A recorded value lists the
+  toggles that use it, so Restore Default of one toggle leaves a value another applied toggle still
+  needs (and says so in the output); the original returns when the last one is restored. Customize
+  toggles always restore their own value, since their text promises a concrete result.
 
 ### Changed
 
@@ -36,6 +51,20 @@ the CycloneDX SBOM of each version are published on the
 
 ### Fixed
 
+- `Restore-PTWMitigationState` overwrote its `[string]$Target` parameter with `$target`, so a Restore
+  of exploit protection never used the program it was given.
+- Registry batches (`reg import`) in Debloat, Performance and Gaming record the values they replace and
+  Restore Default puts them back; service start types come from the service key, so Restore of
+  "Disable Unnecessary Services" and the Windows Update modes no longer write fixed values.
+- USB selective suspend and PCI Express Link State Power Management (AC only, as before) are recorded per
+  power plan, with AC and DC separately. The PCIe call used names powercfg does not know, so it never took
+  effect.
+- Process Creation auditing records the subcategory it had (read by number from `auditpol /backup`, so
+  the Windows language does not matter) and Restore puts that back instead of writing `success:disable`.
+- A write that fails after its previous value was recorded drops the record, so Restore Default does not
+  try the same write again and report an error.
+- Optimize Registry's Restore Default no longer overwrites values that another applied tweak uses
+  (Registry-Defaults.reg is imported, then the values other tweaks need are written back).
 - Restore Default puts back what was there before Apply. The first Apply records, in the
   administrator-only state folder, whether each registry value existed and its type and data; Restore
   Default writes exactly that back (or deletes a value or key that Apply created), a second Apply never
@@ -50,8 +79,11 @@ the CycloneDX SBOM of each version are published on the
   bindings, network categories, the lockout policy, the audit snapshot, Device Guard snapshots and the
   service snapshot are now skipped when they already match the tweak; Restore Default then uses the
   documented default.
-- Restore Default for exploit protection resets each mitigation Apply changed (`-Remove -Disable`, not
-  set) or puts back the recorded ON/OFF state, instead of writing explicit OFF or re-enabling.
+- Restore Default for exploit protection puts back the registry values `Set-ProcessMitigation` wrote
+  (system: `Session Manager\kernel`, per program: Image File Execution Options) as they were. The
+  cmdlet cannot return a mitigation to "not set" (`-Remove -Disable` only prints `C000000D`), so the old
+  Restore reported success and changed nothing. Without a record (applied by an older version) the
+  script says when a mitigation stays on or off.
 - Defender preferences changed by Apply are recorded and put back; the documented defaults are used only
   without a record. DNS servers are recorded per adapter (static or DHCP) and put back by "Restore previous
   DNS".

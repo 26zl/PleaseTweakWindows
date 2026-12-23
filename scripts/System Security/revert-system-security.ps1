@@ -51,7 +51,8 @@ function Repair-ClipboardDataDisable {
     if (-not $PSCmdlet.ShouldProcess("cbdhsvc", "Re-enable clipboard service")) { return }
 
     # cbdhsvc is usually Demand/Manual and starts when needed
-    Enable-ServiceSafe -Names @('cbdhsvc') -StartupType 'Manual'
+    # A user-service template has a start type but is never started itself.
+    Enable-ServiceSafe -Names @('cbdhsvc') -StartupType 'Manual' -StartOptional
 
     # Per-user cbdhsvc_* instances cannot be reconfigured; Windows creates them from cbdhsvc when needed.
 
@@ -279,7 +280,9 @@ function Restore-PowerShellAuditLogging {
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\PowerShellCore\ScriptBlockLogging' -Name 'EnableScriptBlockLogging'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging' -Name 'EnableModuleLogging'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames' -Name '*'
-    Remove-RegKeySafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames'
+    $moduleNamesKey = Get-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames' -ErrorAction SilentlyContinue
+    # A value the user had there was just put back: leave the key.
+    if ($moduleNamesKey -and $moduleNamesKey.ValueCount -eq 0) { Remove-RegKeySafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames' }
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription' -Name 'EnableTranscripting'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription' -Name 'EnableInvocationHeader'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription' -Name 'OutputDirectory'

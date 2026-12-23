@@ -22,6 +22,8 @@ param(
     # "2/3": the second of three shares of the selected pairs, so a long list can run in parallel jobs.
     [string]$Part = '',
     [switch]$List,
+    # Only the pairs of tweaks from different categories that write the same value.
+    [switch]$Cross,
     [int]$ScriptTimeoutSeconds = 240
 )
 
@@ -94,7 +96,10 @@ $UserScenarios = @{
 
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
-$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|Printing\\PrintJobCleanupTask|Pause(Feature|Quality)?Updates(Start|End|Expiry)Time|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+# The runner changes the BITS start type by itself; only the Windows Update and services tweaks are checked on it.
+$script:BitsKey = 'HKLM\SYSTEM\CurrentControlSet\Services\BITS|Start'
+$script:IgnoreBits = $true
 $script:Touched = @{}
 $script:Results = New-Object System.Collections.Generic.List[object]
 function Add-Result {
@@ -123,7 +128,7 @@ function Get-Case {
         $rx = 'new SubTweak\(\s*"(?:[^"\\]|\\.)*",\s*SubTweakType\.Toggle,\s*"([^"]+)",\s*"([^"]+)"'
         foreach ($m in [regex]::Matches($text, $rx)) {
             $cases.Add([pscustomobject]@{
-                    Apply = $m.Groups[1].Value; Revert = $m.Groups[2].Value
+                    Apply = $m.Groups[1].Value; Revert = $m.Groups[2].Value; Pair = $m.Groups[1].Value
                     ApplyScript = $applyScript; RevertScript = $revertScript
                     Group = (Split-Path $applyScript -Parent)
                 })
@@ -131,7 +136,7 @@ function Get-Case {
     }
     foreach ($e in $ExtraPairs) {
         $cases.Add([pscustomobject]@{
-                Apply = $e.Apply; Revert = $e.Revert; ApplyScript = $e.Script; RevertScript = $e.Script
+                Apply = $e.Apply; Revert = $e.Revert; ApplyScript = $e.Script; RevertScript = $e.Script; Pair = ''
                 Group = (Split-Path $e.Script -Parent)
             })
     }
@@ -140,7 +145,7 @@ function Get-Case {
 
 # --- Starting a script the way the app does --------------------------------------------------------
 function Invoke-Ptw {
-    param([string]$Script, [string]$Action, [string]$Kind)
+    param([string]$Script, [string]$Action, [string]$Kind, [string]$Pair = '')
 
     $path = Join-Path $scriptsDir $Script
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -157,6 +162,8 @@ function Invoke-Ptw {
     $vars = $psi.EnvironmentVariables
     $vars['PTW_EMBEDDED'] = '1'
     if ($Kind) { $vars['PTW_ACTION_KIND'] = $Kind } else { [void]$vars.Remove('PTW_ACTION_KIND') }
+    # The Apply id of the toggle, as ScriptExecutor.GetActionPair gives it; none for one-way buttons.
+    if ($Pair) { $vars['PTW_ACTION_PAIR'] = $Pair } else { [void]$vars.Remove('PTW_ACTION_PAIR') }
     $vars['PTW_LOG_DIR'] = $logDir
     $vars['PTW_SCRIPTS_DIR'] = $scriptsDir
     $vars['PTW_STATE_DIR'] = $stateDir
@@ -410,7 +417,7 @@ function Compare-Snapshot {
     # A domain that could not be read in one of the two snapshots is not compared.
     $blind = @($keys | Where-Object { $_.EndsWith('|unavailable') } | ForEach-Object { $_.Split('|')[0] + '|' } | Sort-Object -Unique)
     foreach ($k in $keys) {
-        if ($script:Noise.ContainsKey($k) -or $k -match $script:IgnorePattern) { continue }
+        if ($script:Noise.ContainsKey($k) -or $k -match $script:IgnorePattern -or ($script:IgnoreBits -and $k -eq $script:BitsKey)) { continue }
         if ($Allow -and $Allow.ContainsKey($k)) { continue }
         $skipDomain = $false
         foreach ($b in $blind) { if ($k.StartsWith($b)) { $skipDomain = $true } }
@@ -556,7 +563,7 @@ function Get-ChangedKey {
     param([hashtable]$Before, [hashtable]$After)
     return @(@($Before.Keys) + @($After.Keys) | Sort-Object -Unique | Where-Object {
             $_ -match '^HK(LM|CU)\\' -and -not $_.EndsWith('|<key>') -and -not $script:Noise.ContainsKey($_) -and
-            $_ -notmatch $script:IgnorePattern -and $Before[$_] -ne $After[$_]
+            $_ -notmatch $script:IgnorePattern -and -not ($script:IgnoreBits -and $_ -eq $script:BitsKey) -and $Before[$_] -ne $After[$_]
         })
 }
 
@@ -565,6 +572,7 @@ function Test-Case {
     param($Case)
 
     $name = "$($Case.Apply) <-> $($Case.Revert)"
+    $script:IgnoreBits = $Case.Apply -notmatch '^(wu-|services-)'
     $applyKind = 'apply'
     $slow = [bool]($Case.Apply -match $SlowDomainPattern -or $Case.Revert -match $SlowDomainPattern)
     Write-Host "::group::$name"
@@ -574,12 +582,12 @@ function Test-Case {
         $script:Baseline = Get-MpPreference -ErrorAction SilentlyContinue
 
         # What the released version's Restore gives from the tweaked state (no record): the documented default.
-        $o1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind ''
-        [void](Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind '')
+        $o1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind '' -Pair $Case.Pair
+        [void](Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind '' -Pair $Case.Pair)
         $rOld = Get-FullSnapshot -Slow:$slow
         Restore-AfterFailure -Baseline $s0
 
-        $r1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
+        $r1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind -Pair $Case.Pair
         $s1 = Get-FullSnapshot -Slow:$slow
         if ($r1.Exit -ne 0) {
             if (Test-Unsupported $r1) {
@@ -600,7 +608,7 @@ function Test-Case {
         Write-Host "    Apply changed $($changed.Count) settings"
         $script:Touched[$Case.Apply] = @{ Case = $Case; After = $s1; Keys = @(Get-ChangedKey -Before $s0 -After $s1) }
 
-        $r2 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
+        $r2 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind -Pair $Case.Pair
         $s1b = Get-FullSnapshot -Slow:$slow
         $again = Compare-Snapshot -Before $s1 -After $s1b
         if ($r2.Exit -ne 0) {
@@ -613,7 +621,7 @@ function Test-Case {
             Add-Result $name 'apply twice' 'PASS'
         }
 
-        $r3 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
+        $r3 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert' -Pair $Case.Pair
         $s2 = Get-FullSnapshot -Slow:$slow
         # A value that Apply found already equal to the tweak cannot be told from one an older version wrote:
         # Restore then gives the documented default, as the released version did.
@@ -670,8 +678,8 @@ function Test-Case {
                 $skipUser = $true
             }
             if (-not $skipUser) {
-            $ra = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
-            $rr = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
+            $ra = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind -Pair $Case.Pair
+            $rr = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert' -Pair $Case.Pair
             $u2 = Get-FullSnapshot -Slow:$slow
             $uleft = Compare-Snapshot -Before $u0 -After $u2
             if ($ra.Exit -ne 0 -or $rr.Exit -ne 0) {
@@ -680,6 +688,8 @@ function Test-Case {
             } elseif ($uleft.Count -gt 0) {
                 Add-Result $name 'user value' 'FAIL' "$($uleft.Count) settings differ from the user's own values ($userNote)"
                 Show-Diff $uleft "after Restore, compared with the user's starting point"
+                Write-Host ($rr.Output -split "`r?`n" | Select-Object -Last 12 | Out-String)
+                Show-Journal
             } else {
                 Add-Result $name 'user value' 'PASS' $userNote
             }
@@ -693,9 +703,9 @@ function Test-Case {
         # Upgrade: tweaked by the released version, which wrote no record. Restore Default must then do what
         # the released version did (the documented default), not write back the tweaked value as "previous".
         Reset-State
-        $o3 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind ''
-        $n1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
-        $n2 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
+        $o3 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind '' -Pair $Case.Pair
+        $n1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind -Pair $Case.Pair
+        $n2 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert' -Pair $Case.Pair
         $rNew = Get-FullSnapshot -Slow:$slow
         $diffUp = Compare-Snapshot -Before $rOld -After $rNew
         if ($o1.Exit -ne 0 -or $o3.Exit -ne 0 -or $n1.Exit -ne 0 -or $n2.Exit -ne 0) {
@@ -717,6 +727,17 @@ function Test-Case {
 }
 
 # Puts the machine back to the snapshot between tests, so a failure does not spill into the next test.
+# The saved values (not a secret: registry names and numbers) help to see why a Restore left a value.
+function Show-Journal {
+    $file = Join-Path $stateDir 'registry-journal.json'
+    if (-not (Test-Path -LiteralPath $file)) { Write-Host '    journal: none'; return }
+    try {
+        $entries = @((Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).Entries)
+        Write-Host "    journal: $($entries.Count) entries (first 25)"
+        $entries | Select-Object -First 25 | ForEach-Object { Write-Host ('      {0} existed={1} value={2} users={3}' -f $_.Key, $_.Existed, $_.Value, (@($_.Users) -join ',')) }
+    } catch { Write-Host "    journal unreadable: $($_.Exception.Message)" }
+}
+
 function Restore-AfterFailure {
     param([hashtable]$Baseline)
     Reset-State
@@ -727,6 +748,7 @@ function Restore-AfterFailure {
 $cases = @(Get-Case)
 $selected = New-Object System.Collections.Generic.List[object]
 foreach ($c in $cases) {
+    if ($Cross) { continue }
     if ($Group.Count -gt 0 -and $Group -notcontains $c.Group) { continue }
     if ($Only.Count -gt 0 -and $Only -notcontains $c.Apply) { continue }
     $selected.Add($c)
@@ -757,6 +779,14 @@ foreach ($d in @('mp|unavailable', 'mitigation|unavailable', 'audit|unavailable'
     if ($b1.ContainsKey($d)) { Write-Host "NOTE: $($d.Split('|')[0]) cannot be read on this machine, so it is not compared" }
 }
 
+if ($Cross) {
+    foreach ($id in @($CrossFirst) + $CrossOthers) {
+        $c = @($cases | Where-Object Apply -EQ $id) | Select-Object -First 1
+        if (-not $c) { Add-Result $id 'cross apply' 'FAIL' 'no such action in the catalog'; continue }
+        Get-Touch -Case $c
+    }
+}
+
 foreach ($c in $selected) {
     $reason = $null
     if ($Excluded.ContainsKey($c.Apply)) { $reason = $Excluded[$c.Apply] }
@@ -766,40 +796,65 @@ foreach ($c in $selected) {
     Test-Case -Case $c
 }
 
-# Two tweaks that write the same registry value: restoring one must leave the value to the other, and the
-# value from before the first Apply comes back after the last Restore (tested in both orders).
+# Two tweaks that write the same registry value. Restore of a Customize toggle always takes effect; Restore
+# of any other tweak leaves a value another applied tweak needs, and says so. The value from before the first
+# Apply comes back after the last Restore. Mode 'single': only the first is applied, then the second (never
+# applied) is restored.
 function Test-SharedValue {
-    param($X, $Y, [string[]]$Shared, [hashtable]$Tweaked, [string]$Order)
+    param($X, $Y, [string[]]$Shared, [hashtable]$After, [string]$Order, [string]$Mode = 'both')
 
     $first, $second = if ($Order -eq 'XY') { $X, $Y } else { $Y, $X }
-    $name = "$($X.Apply) + $($Y.Apply), restoring $($first.Apply) first"
+    $script:IgnoreBits = ($X.Apply -notmatch '^(wu-|services-)') -and ($Y.Apply -notmatch '^(wu-|services-)')
+    $name = if ($Mode -eq 'both') { "$($X.Apply) + $($Y.Apply), restoring $($first.Apply) first" } else { "$($first.Apply) applied, $($second.Apply) restored without being applied" }
     Write-Host "::group::shared values $name"
     $s0 = $null
     try {
         Reset-State
         $s0 = Get-FullSnapshot
         $only = @{}
-        foreach ($k in $Shared) { $only[$k] = $Tweaked[$k] }
+        foreach ($k in $Shared) { $only[$k] = $After[$X.Apply][$k] }
         $injected = @(Set-UserRegistryValue -Base $s0 -Tweaked $only)
         $start = Get-FullSnapshot
-        $a = Invoke-Ptw -Script $X.ApplyScript -Action $X.Apply -Kind 'apply'
-        $b = Invoke-Ptw -Script $Y.ApplyScript -Action $Y.Apply -Kind 'apply'
-        $both = Get-FullSnapshot
-        $r1 = Invoke-Ptw -Script $first.RevertScript -Action $first.Revert -Kind 'revert'
+        $a = Invoke-Ptw -Script $first.ApplyScript -Action $first.Apply -Kind 'apply' -Pair $first.Pair
+        $b = if ($Mode -eq 'both') { Invoke-Ptw -Script $second.ApplyScript -Action $second.Apply -Kind 'apply' -Pair $second.Pair } else { $a }
+        $applied = Get-FullSnapshot
+        $restoring = if ($Mode -eq 'both') { $first } else { $second }
+        $r1 = Invoke-Ptw -Script $restoring.RevertScript -Action $restoring.Revert -Kind 'revert' -Pair $restoring.Pair
         $afterFirst = Get-FullSnapshot
-        $r2 = Invoke-Ptw -Script $second.RevertScript -Action $second.Revert -Kind 'revert'
+        $last = if ($Mode -eq 'both') { $second } else { $first }
+        $r2 = Invoke-Ptw -Script $last.RevertScript -Action $last.Revert -Kind 'revert' -Pair $last.Pair
         $final = Get-FullSnapshot
         $from = if ($injected.Count -gt 0) { "from $($injected.Count) values set by the user" } else { 'from Windows defaults' }
         if ($a.Exit -ne 0 -or $b.Exit -ne 0 -or $r1.Exit -ne 0 -or $r2.Exit -ne 0) {
             Add-Result $name 'shared values' 'FAIL' "exit codes $($a.Exit) $($b.Exit) $($r1.Exit) $($r2.Exit)"
+            foreach ($r in @($a, $b, $r1, $r2)) { if ($r.Exit -ne 0) { Write-Host ($r.Output -split "`r?`n" | Select-Object -Last 12 | Out-String) } }
         } else {
-            $lost = @($Shared | Where-Object { $afterFirst[$_] -ne $both[$_] } | ForEach-Object { "$_ : $($both[$_]) -> $($afterFirst[$_])" })
+            $literal = $restoring.Group -eq 'Customize'
+            if (-not $restoring.Pair) {
+                # A restore-only button undoes every mode at once, so nothing is kept for another one.
+                $problem = @()
+                $what = ''
+            } elseif ($literal) {
+                $problem = @($Shared | Where-Object { $afterFirst[$_] -eq $After[$restoring.Apply][$_] -and $afterFirst[$_] -ne $start[$_] } | ForEach-Object { "$_ : still $($afterFirst[$_]) after Restore of $($restoring.Apply)" })
+                $what = "Restore of $($restoring.Apply) left $($problem.Count) values at the tweaked value ($from)"
+            } elseif ($Mode -eq 'single') {
+                # Never applied: the documented default is written and the record stays for the applied tweak.
+                $problem = @()
+                $what = ''
+            } else {
+                $problem = @($Shared | Where-Object { $afterFirst[$_] -ne $applied[$_] } | ForEach-Object { "$_ : $($applied[$_]) -> $($afterFirst[$_])" })
+                $what = "Restore of $($restoring.Apply) changed $($problem.Count) values that another applied tweak still uses ($from)"
+                if ($problem.Count -eq 0 -and $r1.Output -notmatch 'still needed by') {
+                    $problem = @('the script kept the values but did not say so')
+                    $what = "Restore of $($restoring.Apply) kept shared values without telling the user why ($from)"
+                }
+            }
             $stuck = @($Shared | Where-Object { $final[$_] -ne $start[$_] } | ForEach-Object { "$_ : $($start[$_]) -> $($final[$_])" })
-            if ($lost.Count -gt 0) {
-                Add-Result $name 'shared values' 'FAIL' "Restore of $($first.Apply) changed $($lost.Count) values that $($second.Apply) still uses ($from)"
-                $lost | Select-Object -First 10 | ForEach-Object { Write-Host "      $_" }
+            if ($problem.Count -gt 0) {
+                Add-Result $name 'shared values' 'FAIL' $what
+                $problem | Select-Object -First 10 | ForEach-Object { Write-Host "      $_" }
             } elseif ($stuck.Count -gt 0) {
-                Add-Result $name 'shared values' 'FAIL' "after both Restores $($stuck.Count) values differ from the start ($from)"
+                Add-Result $name 'shared values' 'FAIL' "after the last Restore $($stuck.Count) values differ from the start ($from)"
                 $stuck | Select-Object -First 10 | ForEach-Object { Write-Host "      $_" }
             } else {
                 Add-Result $name 'shared values' 'PASS' "$($Shared.Count) shared values, $from"
@@ -813,12 +868,32 @@ function Test-SharedValue {
     }
 }
 
+# Tweaks from different categories that write the same value: Optimize Registry against the Customize toggles
+# and the network security tweak that turns Remote Assistance off.
+$CrossFirst = 'registry-apply'
+$CrossOthers = @('theme-dark', 'taskbar-align-left', 'file-ext-show', 'taskview-hide', 'explorer-this-pc', 'scaling-fix', 'context-menu-classic', 'security-improve-network')
+function Get-Touch {
+    param($Case)
+    $script:IgnoreBits = $true
+    Reset-State
+    $before = Get-FullSnapshot
+    try {
+        $r = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind 'apply' -Pair $Case.Pair
+        $after = Get-FullSnapshot
+        if ($r.Exit -ne 0) { Add-Result "$($Case.Apply)" 'cross apply' 'FAIL' "exit code $($r.Exit)"; return }
+        $script:Touched[$Case.Apply] = @{ Case = $Case; After = $after; Keys = @(Get-ChangedKey -Before $before -After $after) }
+    } finally {
+        Restore-AfterFailure -Baseline $before
+    }
+}
+
 $names = @($script:Touched.Keys | Sort-Object)
 $overlaps = New-Object System.Collections.Generic.List[object]
 for ($i = 0; $i -lt $names.Count; $i++) {
     for ($j = $i + 1; $j -lt $names.Count; $j++) {
         $x = $script:Touched[$names[$i]]
         $y = $script:Touched[$names[$j]]
+        if ($Cross -and $x['Case'].Apply -ne $CrossFirst -and $y['Case'].Apply -ne $CrossFirst) { continue }
         $common = @($x['Keys'] | Where-Object { $y['Keys'] -contains $_ })
         if ($common.Count -gt 0) { $overlaps.Add(@{ X = $x; Y = $y; Common = $common }) }
     }
@@ -827,13 +902,21 @@ Write-Host "Values written by two different tweaks: $($overlaps.Count) overlappi
 foreach ($o in $overlaps) {
     Write-Host ("  {0} + {1}: {2}" -f $o.X['Case'].Apply, $o.Y['Case'].Apply, (($o.Common | Select-Object -First 6) -join '; '))
 }
+if ($Cross) {
+    foreach ($id in $CrossOthers) {
+        if (-not ($overlaps | Where-Object { $_.X['Case'].Apply -eq $id -or $_.Y['Case'].Apply -eq $id })) {
+            Add-Result "$CrossFirst + $id" 'shared values' 'SKIP' 'no shared value found on this machine'
+        }
+    }
+}
 foreach ($o in $overlaps) {
-    foreach ($order in 'XY', 'YX') {
+    $after = @{ $o.X['Case'].Apply = $o.X['After']; $o.Y['Case'].Apply = $o.Y['After'] }
+    foreach ($test in @(@('XY', 'both'), @('YX', 'both'), @('XY', 'single'), @('YX', 'single'))) {
         if ($sw.Elapsed.TotalMinutes -gt 19) {
             Add-Result "$($o.X['Case'].Apply) + $($o.Y['Case'].Apply)" 'shared values' 'SKIP' 'left out: time budget used up'
             break
         }
-        Test-SharedValue -X $o.X['Case'] -Y $o.Y['Case'] -Shared $o.Common -Tweaked $o.X['After'] -Order $order
+        Test-SharedValue -X $o.X['Case'] -Y $o.Y['Case'] -Shared $o.Common -After $after -Order $test[0] -Mode $test[1]
     }
 }
 

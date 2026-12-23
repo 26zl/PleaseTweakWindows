@@ -239,6 +239,10 @@ jobs:
         run: ./tools/Test-ParameterShadowing.ps1
         shell: pwsh
 
+      - name: Verify the powercfg and auditpol parsers read translated output
+        run: ./tools/Test-LocaleParsers.ps1
+        shell: pwsh
+
   functional-testing:
     name: Functional Testing
     runs-on: windows-latest
@@ -512,6 +516,8 @@ jobs:
             args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations'"
           - name: customize, windows update
             args: "-Group 'Customize','Windows Update'"
+          - name: values shared between categories
+            args: "-Cross"
 
     steps:
       - name: Harden Runner
@@ -525,43 +531,6 @@ jobs:
       - name: Apply and Restore Default compared with a snapshot
         run: ./tools/Test-RoundTrip.ps1 ${{ matrix.args }}
         shell: powershell
-
-  probe-mitigation:
-    name: Probe exploit protection semantics
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - name: Probe
-        shell: powershell
-        run: |
-          $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel'
-          function Show($t) {
-            Write-Host "== $t"
-            $m = Get-ProcessMitigation -System
-            Write-Host ("ForceRelocateImages={0} BottomUp={1} HighEntropy={2} DEP={3} SEHOP={4}" -f $m.Aslr.ForceRelocateImages, $m.Aslr.BottomUp, $m.Aslr.HighEntropy, $m.Dep.Enable, $m.Sehop.Enable)
-            $p = Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue
-            Write-Host ("MitigationOptions=" + ($p.MitigationOptions -join ',') + " Audit=" + ($p.MitigationAuditOptions -join ','))
-          }
-          function Try-It($label, [scriptblock]$sb) {
-            try { & $sb 2>&1 | Out-String | Write-Host; Write-Host "[$label] ok" } catch { Write-Host "[$label] ERROR $($_.Exception.Message)" }
-          }
-          Show 'baseline'
-          Try-It 'enable FRI' { Set-ProcessMitigation -System -Enable ForceRelocateImages -ErrorAction Stop }; Show 'after enable'
-          Try-It 'remove disable FRI' { Set-ProcessMitigation -System -Remove -Disable ForceRelocateImages -ErrorAction Stop }; Show 'after -Remove -Disable'
-          Try-It 'remove enable FRI' { Set-ProcessMitigation -System -Remove -Enable ForceRelocateImages -ErrorAction Stop }; Show 'after -Remove -Enable'
-          Try-It 'disable FRI' { Set-ProcessMitigation -System -Disable ForceRelocateImages -ErrorAction Stop }; Show 'after disable'
-          Try-It 'reset' { Set-ProcessMitigation -System -Reset -ErrorAction Stop }; Show 'after -Reset'
-          Try-It 'enable BottomUp,DEP' { Set-ProcessMitigation -System -Enable BottomUp, DEP -ErrorAction Stop }; Show 'after enable BottomUp,DEP'
-          Try-It 'remove BottomUp only' { Set-ProcessMitigation -System -Remove -Disable BottomUp -ErrorAction Stop }; Show 'after remove BottomUp'
-          Try-It 'disable DEP' { Set-ProcessMitigation -System -Disable DEP -ErrorAction Stop }; Show 'after disable DEP'
-          Try-It 'reset' { Set-ProcessMitigation -System -Reset -ErrorAction Stop }; Show 'after -Reset'
-          $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\probe.exe'
-          Try-It 'app enable' { Set-ProcessMitigation -Name probe.exe -Enable DisableExtensionPoints, BlockLowLabelImageLoads -ErrorAction Stop }
-          Write-Host ("app: " + ((Get-ProcessMitigation -Name probe.exe).ExtensionPoint.DisableExtensionPoints) + " ifeo=" + (Test-Path $ifeo) + " " + ((Get-ItemProperty $ifeo -ErrorAction SilentlyContinue).MitigationOptions -join ','))
-          Try-It 'app remove disable' { Set-ProcessMitigation -Name probe.exe -Remove -Disable DisableExtensionPoints, BlockLowLabelImageLoads -ErrorAction Stop }
-          Write-Host ("app: " + ((Get-ProcessMitigation -Name probe.exe).ExtensionPoint.DisableExtensionPoints) + " ifeo=" + (Test-Path $ifeo) + " " + ((Get-ItemProperty $ifeo -ErrorAction SilentlyContinue).MitigationOptions -join ',') + " names=" + ((Get-Item $ifeo -ErrorAction SilentlyContinue).GetValueNames() -join ','))
-          Try-It 'app remove' { Set-ProcessMitigation -Name probe.exe -Remove -ErrorAction Stop }
-          Write-Host ("app after -Remove: ifeo=" + (Test-Path $ifeo))
 
   build-exe:
     name: Build Windows EXE

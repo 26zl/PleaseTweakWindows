@@ -66,6 +66,11 @@ $script:ClassicContextMenuKey = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8
 # only value is an empty (Default). Registry-Defaults.reg cannot express this check, so it never
 # deletes whole keys and this function handles the one key Apply creates as its mechanism.
 function Remove-ClassicContextMenuOverride {
+    $others = @(Get-PTWValueOtherUser -Path "$($script:ClassicContextMenuKey)\InprocServer32" -Name '(Default)')
+    if ($others.Count -gt 0) {
+        Write-Host "[i] Kept the classic context menu: still needed by $($others -join ', ')."
+        return
+    }
     $key = Get-Item -LiteralPath $script:ClassicContextMenuKey -ErrorAction SilentlyContinue
     if (-not $key) { return }
     $inproc = Get-Item -LiteralPath "$($script:ClassicContextMenuKey)\InprocServer32" -ErrorAction SilentlyContinue
@@ -215,6 +220,8 @@ switch ($Action.ToLowerInvariant()) {
     }
 
     "registry-apply" {
+        $script:PcieSub = '501a4d13-42af-4429-9fd1-a8218c268e20'
+        $script:PcieSetting = 'ee12f906-d277-404b-b6da-e5fa1a576df5'
         $markerPath = "HKCU:\Software\PleaseTweakWindows"
         if (Get-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue) {
             Write-Output "[!] Registry tweaks already applied. Skipping to prevent corruption."
@@ -225,9 +232,9 @@ switch ($Action.ToLowerInvariant()) {
         # Snapshot the registry-file section keys as a convenience backup.
         Backup-RegistryPath -Action $Action -Paths (Get-RegOptimizeBackupPath)
         try {
-            # Not every machine has this PCIe power setting (virtual machines, some laptops): not worth failing the rest.
+            # PCI Express Link State Power Management off, on AC only as before; a machine without it must not fail the rest.
             try {
-                Set-PTWPowerSetting -Sub 'SUB_PCIE' -Setting 'EXPRESS' -Value 0
+                Set-PTWPowerSetting -Sub $script:PcieSub -Setting $script:PcieSetting -Value 0 -Source AC
             } catch {
                 Write-Output "[!] PCIe Link State Power Management could not be set: $($_.Exception.Message)"
             }
@@ -242,7 +249,7 @@ switch ($Action.ToLowerInvariant()) {
         } catch {
             Write-Output "[-] ERROR during registry tweaks: $($_.Exception.Message)"
             Write-Output "[!] Attempting rollback with default registry settings..."
-            $rolledBack = Import-LocalRegistryFile -FileName "Registry-Defaults.reg"
+            $rolledBack = Invoke-PTWKeepingSharedValue { Import-LocalRegistryFile -FileName "Registry-Defaults.reg" }
             Remove-ClassicContextMenuOverride
             Remove-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue
             if ($rolledBack) {
@@ -256,11 +263,13 @@ switch ($Action.ToLowerInvariant()) {
     }
 
     "registry-default" {
+        $script:PcieSub = '501a4d13-42af-4429-9fd1-a8218c268e20'
+        $script:PcieSetting = 'ee12f906-d277-404b-b6da-e5fa1a576df5'
         Write-Output "[*] Restoring default registry settings..."
         $markerPath = "HKCU:\Software\PleaseTweakWindows"
         # Same verified-import helper the registry-apply rollback uses for this file.
-        if (Import-LocalRegistryFile -FileName "Registry-Defaults.reg") {
-            try { Restore-PTWPowerSetting -Sub 'SUB_PCIE' -Setting 'EXPRESS' } catch { Write-Output "[!] PCIe Link State Power Management could not be restored: $($_.Exception.Message)"; $script:PTWErrorCount++ }
+        if (Invoke-PTWKeepingSharedValue { Import-LocalRegistryFile -FileName "Registry-Defaults.reg" }) {
+            try { Restore-PTWPowerSetting -Sub $script:PcieSub -Setting $script:PcieSetting -Source AC } catch { Write-Output "[!] PCIe Link State Power Management could not be restored: $($_.Exception.Message)"; $script:PTWErrorCount++ }
             # Values the user had set before Apply replace the documented defaults just imported.
             Restore-PTWRegFileValue -RegFile (Join-Path $PSScriptRoot 'regs\Registry-Optimize.reg')
             Remove-ClassicContextMenuOverride

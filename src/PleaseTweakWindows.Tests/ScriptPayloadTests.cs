@@ -169,7 +169,7 @@ public class ScriptPayloadTests
         var body = SwitchCase(ReadEmbedded("Debloat/debloat.ps1"), "services-disable");
 
         var save = body.IndexOf("Save-PTWRegistrySnapshot", StringComparison.Ordinal);
-        var import = body.IndexOf("Import-RegistryFile -RegFile $regPath", StringComparison.Ordinal);
+        var import = body.IndexOf("Set-PtwServiceStartFromReg", StringComparison.Ordinal);
 
         save.Should().BeGreaterThanOrEqualTo(0);
         import.Should().BeGreaterThan(save, "the current start types must be saved before the batch changes them");

@@ -94,8 +94,8 @@
     {
       "file": "scripts/CommonFunctions.ps1",
       "rule": "exploit-mitigation-off",
-      "match": "default { Set-ProcessMitigation @mitigationTarget -Remove -Disable $m -ErrorAction Stop }",
-      "reason": "Restore Default resets a mitigation to not set (-Remove -Disable, as Microsoft documents) rather than leaving the explicit value Apply wrote; not set means the Windows default."
+      "match": "Set-ProcessMitigation @mitigationTarget -Remove -Disable $m -ErrorAction Stop",
+      "reason": "Restore Default for a mitigation with no saved value asks for not set (-Remove -Disable) rather than leaving the value Apply wrote, and reports when Windows does not clear it."
     }
   ]
 }
