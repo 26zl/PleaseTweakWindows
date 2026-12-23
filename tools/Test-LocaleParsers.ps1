@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # The scripts read powercfg and auditpol output, which Windows translates. This checks the two parsers
-# against captured text in English and Norwegian: they must read the numbers, not the labels.
+# against sample text in English and Norwegian (the Norwegian text was written from the documented labels, not captured from a machine): they must read the numbers, not the labels.
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

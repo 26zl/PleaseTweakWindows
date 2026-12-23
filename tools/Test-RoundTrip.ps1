@@ -96,16 +96,23 @@ $UserScenarios = @{
 
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
-$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|LanmanWorkstation\|DependOnService|FirewallPolicy\\\\?[A-Za-z]*Profile\\Logging\|Log(DroppedPackets|SuccessfulConnections|FilePath)|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|Pause(Feature|Quality)?Updates(Start|End|Expiry)Time|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
-# The runner changes the BITS start type by itself; only the Windows Update and services tweaks are checked on it.
-$script:BitsKey = 'HKLM\SYSTEM\CurrentControlSet\Services\BITS|Start'
-$script:IgnoreBits = $true
-# Windows also writes RunAsPPL by itself; only the LSA protection tweaks are checked on it.
-$script:LsaKey = 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa|RunAsPPL'
-$script:IgnoreLsa = $true
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard(\\[^|]*)?\|(?!CloudClipboardAutomaticUpload|EnableClipboardHistory)|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+# Noise that only counts as noise where no tweak under test writes the value: the key pattern is ignored
+# unless the action id under test matches Needed.
+$script:ScopedNoise = @(
+    @{ Key = '^HKLM\\SYSTEM\\CurrentControlSet\\Services\\BITS\|Start$'; Needed = '^(wu-|services-)' }
+    @{ Key = '^HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa\|RunAsPPL$'; Needed = 'lsa|device-guard|credential|hvci|secure-launch' }
+    @{ Key = 'FirewallPolicy\\[A-Za-z]*Profile\\Logging\|'; Needed = 'firewall-logging' }
+    @{ Key = 'Services\\LanmanWorkstation\|DependOnService$'; Needed = 'improve-network|smb-modern' }
+    @{ Key = 'SmartActionPlatform'; Needed = 'registry-apply' }
+)
+$script:CaseIds = ''
 function Test-ScopedNoise {
     param([string]$Key)
-    return (($script:IgnoreBits -and $Key -eq $script:BitsKey) -or ($script:IgnoreLsa -and $Key -eq $script:LsaKey))
+    foreach ($rule in $script:ScopedNoise) {
+        if ($Key -match $rule.Key -and $script:CaseIds -notmatch $rule.Needed) { return $true }
+    }
+    return $false
 }
 $script:Touched = @{}
 $script:Results = New-Object System.Collections.Generic.List[object]
@@ -407,6 +414,8 @@ function Get-FullSnapshot {
             foreach ($f in Get-WindowsOptionalFeature -Online -ErrorAction Stop) { $snap["feature|$($f.FeatureName)"] = [string]$f.State }
         } catch { $snap['feature|unavailable'] = 'x' }
     }
+    # A pause is compared by whether it exists, not by the time it was written.
+    foreach ($k in @($snap.Keys | Where-Object { $_ -match '\|Pause(Feature|Quality)?Updates(Start|End|Expiry)Time$' })) { $snap[$k] = 'String:<date>' }
     return $snap
 }
 
@@ -583,8 +592,7 @@ function Test-Case {
     param($Case)
 
     $name = "$($Case.Apply) <-> $($Case.Revert)"
-    $script:IgnoreBits = $Case.Apply -notmatch '^(wu-|services-)'
-    $script:IgnoreLsa = $Case.Apply -notmatch 'lsa|device-guard|credential|hvci|secure-launch'
+    $script:CaseIds = $Case.Apply
     $applyKind = 'apply'
     $slow = [bool]($Case.Apply -match $SlowDomainPattern -or $Case.Revert -match $SlowDomainPattern)
     Write-Host "::group::$name"
@@ -699,6 +707,16 @@ function Test-Case {
             if ($ra.Exit -ne 0 -or $rr.Exit -ne 0) {
                 Add-Result $name 'user value' 'FAIL' "exit codes apply=$($ra.Exit) restore=$($rr.Exit)"
                 Write-Host ((($ra.Output + $rr.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
+            } elseif ($Case.Apply -like 'wu-*') {
+                # Default removes every stop or pause (even one the user set); the rest must be back as the user had it.
+                $others = @($uleft | ForEach-Object { $_ } | Where-Object { $_ -notmatch 'NoAutoUpdate|AUOptions|\|Pause|Services\\[^\\]+\|Start' })
+                $bad = @(Get-WuViolation)
+                if ($others.Count -gt 0 -or $bad.Count -gt 0) {
+                    Add-Result $name 'user value' 'FAIL' "$($others.Count + $bad.Count) settings wrong after Default ($userNote)"
+                    $others + $bad | ForEach-Object { Write-Host "      $_" }
+                } else {
+                    Add-Result $name 'user value' 'PASS' 'Default removed every stop and pause and returned the rest to the user'
+                }
             } elseif ($uleft.Count -gt 0) {
                 Add-Result $name 'user value' 'FAIL' "$($uleft.Count) settings differ from the user's own values ($userNote)"
                 Show-Diff $uleft "after Restore, compared with the user's starting point"
@@ -740,8 +758,7 @@ function Test-Case {
     }
 }
 
-# Puts the machine back to the snapshot between tests, so a failure does not spill into the next test.
-# The saved values (not a secret: registry names and numbers) help to see why a Restore left a value.
+# The saved values (registry names and numbers) show why a Restore left a value.
 function Show-Journal {
     $file = Join-Path $stateDir 'registry-journal.json'
     if (-not (Test-Path -LiteralPath $file)) { Write-Host '    journal: none'; return }
@@ -752,10 +769,85 @@ function Show-Journal {
     } catch { Write-Host "    journal unreadable: $($_.Exception.Message)" }
 }
 
+# Puts the machine back to the snapshot between tests, so a failure does not spill into the next test.
 function Restore-AfterFailure {
     param([hashtable]$Baseline)
     Reset-State
     try { [void](Restore-RegistryFromSnapshot -Target $Baseline) } catch { Write-Host "    cleanup failed: $($_.Exception.Message)" }
+}
+
+# "Default" for Windows Update must never bring back anything that stops or pauses updates, whoever set it.
+function Get-WuViolation {
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($root in 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', 'HKLM:\SOFTWARE\WOW6432Node\Policies\Microsoft\Windows\WindowsUpdate') {
+        $p = Get-ItemProperty -LiteralPath $root -ErrorAction SilentlyContinue
+        if ($p) {
+            foreach ($n in $p.PSObject.Properties.Name | Where-Object { $_ -like 'Pause*' }) { $found.Add("$root|$n exists") }
+            if ($null -ne $p.DeferFeatureUpdatesPeriodInDays -and [int]$p.DeferFeatureUpdatesPeriodInDays -eq 365) { $found.Add("$root|DeferFeatureUpdatesPeriodInDays = 365 (the app's own mode)") }
+            if ($null -ne $p.BranchReadinessLevel -and [int]$p.BranchReadinessLevel -eq 16) { $found.Add("$root|BranchReadinessLevel = 16 (the app's own mode)") }
+        }
+        $au = Get-ItemProperty -LiteralPath "$root\AU" -ErrorAction SilentlyContinue
+        if ($au) {
+            foreach ($n in 'NoAutoUpdate', 'AUOptions') { if ($null -ne $au.$n) { $found.Add("$root\AU|$n exists") } }
+        }
+    }
+    foreach ($svc in 'wuauserv', 'UsoSvc', 'BITS', 'dosvc', 'WaaSMedicSvc') {
+        $start = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$svc" -ErrorAction SilentlyContinue).Start
+        if ($start -eq 4) { $found.Add("service $svc has start type 4 (Disabled)") }
+    }
+    return $found
+}
+
+# Upgrade: a mode written by the released version (no record), another mode with the new code, then Default.
+function Test-WuDefault {
+    param([string]$OldMode, [string]$NewMode)
+    $name = "wu-default after $OldMode (released version) and $NewMode"
+    $script:CaseIds = 'wu-'
+    $wu = 'Windows Update\windows-update.ps1'
+    $s0 = $null
+    Write-Host "::group::$name"
+    try {
+        Reset-State
+        $s0 = Get-FullSnapshot
+        $o = Invoke-Ptw -Script $wu -Action $OldMode -Kind ''
+        $n = Invoke-Ptw -Script $wu -Action $NewMode -Kind 'apply'
+        $d = Invoke-Ptw -Script $wu -Action 'wu-default' -Kind 'revert'
+        $bad = @(Get-WuViolation)
+        if ($o.Exit -ne 0 -or $n.Exit -ne 0 -or $d.Exit -ne 0) {
+            Add-Result $name 'wu default' 'FAIL' "exit codes $($o.Exit) $($n.Exit) $($d.Exit)"
+            Write-Host ((($o.Output + $n.Output + $d.Output) -split "`r?`n") | Select-Object -Last 12 | Out-String)
+        } elseif ($bad.Count -gt 0) {
+            Add-Result $name 'wu default' 'FAIL' "$($bad.Count) settings still stop or pause updates; the script said: $((($d.Output -split "`r?`n") | Where-Object { $_ -match 'SUCCESS' } | Select-Object -First 1))"
+            $bad | ForEach-Object { Write-Host "      $_" }
+            Show-Journal
+        } else {
+            Add-Result $name 'wu default' 'PASS'
+        }
+    } catch {
+        Add-Result $name 'wu default' 'FAIL' $_.Exception.Message
+    } finally {
+        if ($s0) { Restore-AfterFailure -Baseline $s0 }
+        Write-Host '::endgroup::'
+    }
+}
+
+# Tweaks from different categories that write the same value: Optimize Registry against the Customize toggles
+# and the network security tweak that turns Remote Assistance off.
+$CrossFirst = 'registry-apply'
+$CrossOthers = @('theme-dark', 'taskbar-align-left', 'file-ext-show', 'taskview-hide', 'explorer-this-pc', 'scaling-fix', 'context-menu-classic', 'security-improve-network')
+function Get-Touch {
+    param($Case)
+    $script:CaseIds = $Case.Apply
+    Reset-State
+    $before = Get-FullSnapshot
+    try {
+        $r = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind 'apply' -Pair $Case.Pair
+        $after = Get-FullSnapshot
+        if ($r.Exit -ne 0) { Add-Result "$($Case.Apply)" 'cross apply' 'FAIL' "exit code $($r.Exit)"; return }
+        $script:Touched[$Case.Apply] = @{ Case = $Case; After = $after; Keys = @(Get-ChangedKey -Before $before -After $after) }
+    } finally {
+        Restore-AfterFailure -Baseline $before
+    }
 }
 
 # --- Main ------------------------------------------------------------------------------------------
@@ -810,6 +902,14 @@ foreach ($c in $selected) {
     Test-Case -Case $c
 }
 
+if ($Group -contains 'Windows Update' -and -not $Cross) {
+    foreach ($old in 'wu-disable', 'wu-pause-updates', 'wu-security-only') {
+        foreach ($new in 'wu-secure', 'wu-security-only', 'wu-pause-updates') {
+            if ($old -ne $new -or $old -ne 'wu-disable') { Test-WuDefault -OldMode $old -NewMode $new }
+        }
+    }
+}
+
 # Two tweaks that write the same registry value. Restore of a Customize toggle always takes effect; Restore
 # of any other tweak leaves a value another applied tweak needs, and says so. The value from before the first
 # Apply comes back after the last Restore. Mode 'single': only the first is applied, then the second (never
@@ -818,8 +918,7 @@ function Test-SharedValue {
     param($X, $Y, [string[]]$Shared, [hashtable]$After, [string]$Order, [string]$Mode = 'both')
 
     $first, $second = if ($Order -eq 'XY') { $X, $Y } else { $Y, $X }
-    $script:IgnoreBits = ($X.Apply -notmatch '^(wu-|services-)') -and ($Y.Apply -notmatch '^(wu-|services-)')
-    $script:IgnoreLsa = ($X.Apply -notmatch 'lsa|device-guard|credential|hvci|secure-launch') -and ($Y.Apply -notmatch 'lsa|device-guard|credential|hvci|secure-launch')
+    $script:CaseIds = "$($X.Apply) $($Y.Apply)"
     $name = if ($Mode -eq 'both') { "$($X.Apply) + $($Y.Apply), restoring $($first.Apply) first" } else { "$($first.Apply) applied, $($second.Apply) restored without being applied" }
     Write-Host "::group::shared values $name"
     $s0 = $null
@@ -883,26 +982,6 @@ function Test-SharedValue {
     }
 }
 
-# Tweaks from different categories that write the same value: Optimize Registry against the Customize toggles
-# and the network security tweak that turns Remote Assistance off.
-$CrossFirst = 'registry-apply'
-$CrossOthers = @('theme-dark', 'taskbar-align-left', 'file-ext-show', 'taskview-hide', 'explorer-this-pc', 'scaling-fix', 'context-menu-classic', 'security-improve-network')
-function Get-Touch {
-    param($Case)
-    $script:IgnoreBits = $true
-    $script:IgnoreLsa = $true
-    Reset-State
-    $before = Get-FullSnapshot
-    try {
-        $r = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind 'apply' -Pair $Case.Pair
-        $after = Get-FullSnapshot
-        if ($r.Exit -ne 0) { Add-Result "$($Case.Apply)" 'cross apply' 'FAIL' "exit code $($r.Exit)"; return }
-        $script:Touched[$Case.Apply] = @{ Case = $Case; After = $after; Keys = @(Get-ChangedKey -Before $before -After $after) }
-    } finally {
-        Restore-AfterFailure -Baseline $before
-    }
-}
-
 $names = @($script:Touched.Keys | Sort-Object)
 $overlaps = New-Object System.Collections.Generic.List[object]
 for ($i = 0; $i -lt $names.Count; $i++) {
@@ -921,6 +1000,7 @@ foreach ($o in $overlaps) {
     Write-Host ("  {0} + {1}: {2}" -f $o.X['Case'].Apply, $o.Y['Case'].Apply, (($o.Common | Select-Object -First 6) -join '; '))
 }
 if ($Cross) {
+    if ($overlaps.Count -eq 0) { Add-Result 'cross-category pairs' 'shared values' 'FAIL' 'no pair of tweaks wrote the same value, so nothing was tested' }
     foreach ($id in $CrossOthers) {
         if (-not ($overlaps | Where-Object { $_.X['Case'].Apply -eq $id -or $_.Y['Case'].Apply -eq $id })) {
             Add-Result "$CrossFirst + $id" 'shared values' 'SKIP' 'no shared value found on this machine'

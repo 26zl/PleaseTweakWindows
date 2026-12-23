@@ -440,7 +440,8 @@ function Test-DefenderTamperProtected {
 function Set-PTWServiceStartType {
     param(
         [Parameter(Mandatory)][string]$Name,
-        [Parameter(Mandatory)][ValidateSet('Automatic', 'Manual', 'Disabled')][string]$StartupType
+        [Parameter(Mandatory)][ValidateSet('Automatic', 'Manual', 'Disabled')][string]$StartupType,
+        [switch]$NeverDisabled
     )
 
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
@@ -450,7 +451,7 @@ function Set-PTWServiceStartType {
             $restored = (Get-ItemProperty -LiteralPath $key -Name 'Start' -ErrorAction SilentlyContinue).Start
             $mapped = switch ($restored) { 2 { 'Automatic' } 3 { 'Manual' } 4 { 'Disabled' } default { $null } }
             if (-not $mapped) { return }
-            $StartupType = $mapped
+            if (-not ($NeverDisabled -and $mapped -eq 'Disabled')) { $StartupType = $mapped }
         }
     } elseif ($script:PTWActionKind -eq 'Apply') {
         Add-PTWJournalEntry -Path $key -Name 'Start' -NewKind DWord -NewValue $code
@@ -607,12 +608,17 @@ function Enable-ServiceSafe {
                 Set-PTWServiceStartType -Name $name -StartupType $StartupType
                 $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
                 if ($svc.StartType -ne 'Disabled' -and $svc.Status -ne 'Running') {
-                    Start-Service -Name $name -ErrorAction Stop
+                    try {
+                        Start-Service -Name $name -ErrorAction Stop
+                    } catch {
+                        Write-PTWLog "Could not start service ${name}: $($_.Exception.Message)" "WARNING"
+                        if (-not $StartOptional) { $script:PTWErrorCount++ }
+                    }
                 }
             }
         } catch {
-            Write-PTWLog "Failed to enable/start service ${name}: $($_.Exception.Message)" "WARNING"
-            if (-not $StartOptional) { $script:PTWErrorCount++ }
+            Write-PTWLog "Failed to enable service ${name}: $($_.Exception.Message)" "WARNING"
+            $script:PTWErrorCount++
         }
     }
 }
@@ -970,6 +976,7 @@ $script:PTWPairId = [string]$env:PTW_ACTION_PAIR
 $script:PTWLiteralRestore = $false
 $script:PTWJournalAdded = @{}
 $script:PTWJournalClearedFirst = @{}
+$script:PTWKeptReported = @{}
 $script:PTWJournalSuspended = $false
 $script:PTWJournalSeen = @{}
 $script:PTWJournalRestored = @{}
@@ -1246,7 +1253,11 @@ function Invoke-PTWKeepingSharedValue {
         $now = Get-PTWRegistryValueRecord -Path $h.Live.Path -Name $h.Live.Name
         if ($now.Existed -eq $h.Live.Existed -and [string]$now.Kind -eq [string]$h.Live.Kind -and [string]$now.Value -eq [string]$h.Live.Value) { continue }
         $null = Restore-PTWRegistryEntry -Entry $h.Live
-        Write-Host "[i] Kept $($h.Live.Path)\$($h.Live.Name): still needed by $($h.Others -join ', ')."
+        $keptKey = Get-PTWJournalKey -Path $h.Live.Path -Name $h.Live.Name
+        if (-not $script:PTWKeptReported.ContainsKey($keptKey)) {
+            $script:PTWKeptReported[$keptKey] = $true
+            Write-Host "[i] Kept $($h.Live.Path)\$($h.Live.Name): still needed by $($h.Others -join ', ')."
+        }
     }
     return $result
 }
@@ -1301,7 +1312,10 @@ function Invoke-PTWJournalRestore {
             if (-not $script:PTWLiteralRestore) {
                 Remove-PTWJournalUser -Key $key -User $script:PTWPairId
                 $script:PTWJournalRestored[$key] = $true
-                Write-Host "[i] Kept ${Path}\${Name}: still needed by $($others -join ', ')."
+                if (-not $script:PTWKeptReported.ContainsKey($key)) {
+                    $script:PTWKeptReported[$key] = $true
+                    Write-Host "[i] Kept ${Path}\${Name}: still needed by $($others -join ', ')."
+                }
                 return $true
             }
             Restore-PTWRegistryEntry -Entry $entry

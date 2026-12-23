@@ -52,37 +52,13 @@
     {
       "file": "scripts/Windows Update/windows-update.ps1",
       "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseFeatureUpdatesEndTime\" -Value $end",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
-    },
-    {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
       "match": "Set-RegSz -Path $WuPolicy -Name \"PauseFeatureUpdatesStartTime\" -Value $start",
       "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
     },
     {
       "file": "scripts/Windows Update/windows-update.ps1",
       "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseQualityUpdatesEndTime\" -Value $end",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
-    },
-    {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
       "match": "Set-RegSz -Path $WuPolicy -Name \"PauseQualityUpdatesStartTime\" -Value $start",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
-    },
-    {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseUpdatesExpiryTime\" -Value $end",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
-    },
-    {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseUpdatesStartTime\" -Value $start",
       "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
     },
     {

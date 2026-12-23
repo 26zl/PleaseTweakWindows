@@ -61,6 +61,11 @@ the CycloneDX SBOM of each version are published on the
   effect.
 - Process Creation auditing records the subcategory it had (read by number from `auditpol /backup`, so
   the Windows language does not matter) and Restore puts that back instead of writing `success:disable`.
+- Windows Update "Default" removes `NoAutoUpdate`, `AUOptions` and every `Pause*` value, drops the app's
+  own deferral values, and never sets an update service back to Disabled, even when an older version
+  (which kept no record) wrote them and a newer mode recorded them as "previous". Pause Updates writes
+  the documented `yyyy-MM-dd` start dates only. Whether Windows honours the pause was not verified on a
+  runner.
 - A write that fails after its previous value was recorded drops the record, so Restore Default does not
   try the same write again and report an error.
 - Optimize Registry's Restore Default no longer overwrites values that another applied tweak uses
