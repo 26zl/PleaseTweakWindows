@@ -1102,7 +1102,12 @@ if ($Cross) {
         }
     }
 }
-foreach ($o in $overlaps) {
+$toTest = @($overlaps)
+if ($Cross -and $Part -match '^(\d+)/(\d+)$') {
+    $pn = [int]$Matches[1]; $pm = [int]$Matches[2]
+    $toTest = @(for ($i = 0; $i -lt $overlaps.Count; $i++) { if (($i % $pm) -eq ($pn - 1)) { $overlaps[$i] } })
+}
+foreach ($o in $toTest) {
     $after = @{ $o.X['Case'].Apply = $o.X['After']; $o.Y['Case'].Apply = $o.Y['After'] }
     foreach ($test in @(@('XY', 'both'), @('YX', 'both'), @('XY', 'single'), @('YX', 'single'))) {
         if ($sw.Elapsed.TotalMinutes -gt 19) {

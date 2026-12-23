@@ -502,8 +502,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: privacy
-            args: "-Group 'Privacy Security'"
+          - name: privacy 1/2
+            args: "-Group 'Privacy Security' -Part 1/2"
+          - name: privacy 2/2
+            args: "-Group 'Privacy Security' -Part 2/2"
           - name: network security 1/5
             args: "-Group 'Network Security' -Part 1/5"
           - name: network security 2/5
@@ -516,14 +518,20 @@ jobs:
             args: "-Group 'Network Security' -Part 5/5"
           - name: system security
             args: "-Group 'System Security'"
-          - name: defender, exploit protection, device guard, edge
-            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge'"
-          - name: debloat, performance, gaming, network
-            args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations'"
+          - name: defender, exploit protection, device guard, edge 1/2
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 1/2"
+          - name: defender, exploit protection, device guard, edge 2/2
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 2/2"
+          - name: debloat, performance, gaming, network 1/2
+            args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations' -Part 1/2"
+          - name: debloat, performance, gaming, network 2/2
+            args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations' -Part 2/2"
           - name: customize, windows update
             args: "-Group 'Customize','Windows Update'"
-          - name: values shared between categories
-            args: "-Cross"
+          - name: values shared between categories 1/2
+            args: "-Cross -Part 1/2"
+          - name: values shared between categories 2/2
+            args: "-Cross -Part 2/2"
 
     steps:
       - name: Harden Runner
