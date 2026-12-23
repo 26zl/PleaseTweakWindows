@@ -1026,9 +1026,14 @@ function Restore-PTWJournalUnderKey {
     param([Parameter(Mandatory)][string]$Path)
 
     if ($script:PTWActionKind -ne 'Revert' -or $script:PTWJournalSuspended) { return }
-    $prefix = (Get-PTWJournalKey -Path $Path -Name '').TrimEnd('|') + '\'
+    $root = [regex]::Replace((ConvertTo-PSDrivePath $Path), '\\+', '\').TrimEnd('\').ToLowerInvariant()
     try { $entries = @(Read-PTWJournalEntry) } catch { return }
-    foreach ($entry in @($entries | Where-Object { ([string]$_.Key).StartsWith($prefix) })) {
+    # The key itself ("path|name") and everything below it ("path\sub|name").
+    $under = @($entries | Where-Object {
+            $k = [string]$_.Key
+            $k.StartsWith("$root|") -or $k.StartsWith("$root\")
+        })
+    foreach ($entry in $under) {
         $key = [string]$entry.Key
         if ($script:PTWJournalRestored.ContainsKey($key)) { continue }
         if (-not $entry.Existed) {
