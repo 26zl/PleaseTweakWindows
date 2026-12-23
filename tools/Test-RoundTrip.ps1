@@ -331,6 +331,17 @@ function Get-RegistrySnapshot {
     }
 }
 
+# Get-MpPreference in this long-running process returned values that a fresh process (like the scripts) did
+# not see, so the preferences are read in a new process.
+function Get-MpPreferenceFresh {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mp-{0}.xml' -f [Guid]::NewGuid().ToString('N'))
+    try {
+        & $psExe -NoProfile -ExecutionPolicy Bypass -Command "Get-MpPreference -ErrorAction Stop | Export-Clixml -LiteralPath '$tmp'" 2>&1 | Out-Null
+        if (-not (Test-Path -LiteralPath $tmp)) { throw 'Get-MpPreference failed' }
+        return (Import-Clixml -LiteralPath $tmp)
+    } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+}
+
 function Get-Flat {
     param($Object, [string]$Prefix, [hashtable]$Out, [int]$Depth = 0)
     if ($null -eq $Object -or $Depth -gt 3) { return }
@@ -350,7 +361,7 @@ function Get-FullSnapshot {
     Get-RegistrySnapshot -Snap $snap
 
     try {
-        $mp = Get-MpPreference -ErrorAction Stop
+        $mp = Get-MpPreferenceFresh
         $flat = @{}
         Get-Flat -Object $mp -Prefix 'defender' -Out $flat
         foreach ($k in $flat.Keys) { $snap["mp|$k"] = $flat[$k] }
@@ -515,7 +526,7 @@ function Remove-RawRegistry {
 function Restore-DefenderPref {
     param([hashtable]$Target)
     $fixed = 0
-    try { $cur = Get-MpPreference -ErrorAction Stop } catch { return 0 }
+    try { $cur = Get-MpPreferenceFresh } catch { return 0 }
     foreach ($k in @($Target.Keys | Where-Object { $_ -match '^mp\|defender\.[A-Za-z0-9]+$' })) {
         $name = $k.Substring('mp|defender.'.Length)
         $want = [string]$Target[$k]
@@ -638,7 +649,6 @@ function Test-Case {
         if (Test-Path -LiteralPath $mpState) {
             try { Write-Host ('    Defender record: ' + ((@((Get-Content -LiteralPath $mpState -Raw | ConvertFrom-Json).Items) | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '; ')) } catch { Write-Host '    Defender record unreadable' }
         }
-        foreach ($o in @($r1.Output)) { ($o -split "`r?`n") | Where-Object { $_ -like 'DEFDIAG*' } | ForEach-Object { Write-Host "    $_" } }
         if ($r1.Exit -ne 0) {
             if (Test-Unsupported $r1) {
                 Add-Result $name 'apply' 'SKIP' 'the machine does not support this setting'
@@ -673,7 +683,6 @@ function Test-Case {
 
         $r3 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert' -Pair $Case.Pair
         $s2 = Get-FullSnapshot -Slow:$slow
-        ($r3.Output -split "`r?`n") | Where-Object { $_ -like 'DEFDIAG*' } | ForEach-Object { Write-Host "    $_" }
         # A value that Apply found already equal to the tweak cannot be told from one an older version wrote:
         # Restore then gives the documented default, as the released version did.
         $allow = @{}

@@ -112,6 +112,8 @@ the CycloneDX SBOM of each version are published on the
 - Restore Default for the account lockout policy puts back the threshold, duration and window that
   were set before Apply (read with `secedit`, so the Windows display language does not matter) instead
   of always writing 10/10/10. Without a saved record it still falls back to those defaults.
+- Restore Default for firewall logging puts back the logging settings each profile had before Apply
+  (including "not configured") instead of always clearing them.
 - LSA protection and Credential Guard are enabled without the UEFI lock, so Restore Default can
   actually undo them (#47).
 - Restoring network security rebuilds the Workstation service dependency list from the drivers
