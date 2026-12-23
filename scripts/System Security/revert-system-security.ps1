@@ -117,11 +117,12 @@ function Repair-PowerShellV2Disable {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("Windows Features", "Re-enable PowerShell 2.0 optional features")) { return }
-    Enable-OptionalFeaturesSafe -Names @(
+    # Only features that were enabled before Apply come back; PowerShell 2.0 is not re-enabled without a record.
+    Restore-PTWFeatureState -Names @(
         'MicrosoftWindowsPowerShellV2',
         'MicrosoftWindowsPowerShellV2Root'
-    )
-    Write-PTWLog "Repair attempted: PowerShell 2.0 optional features enabled (where available)" "SUCCESS"
+    ) -Fallback None
+    Write-PTWLog "Repair attempted: PowerShell 2.0 optional features put back to their previous state" "SUCCESS"
 }
 
 function Restore-WcnDisable {
@@ -432,7 +433,7 @@ function Invoke-Mode {
     }
 }
 
-Write-PTWLog "Restore Default applies Windows defaults; it does not reconstruct prior custom or organization-managed values." "INFO"
+Write-PTWLog "Restore Default puts back the values Apply recorded; settings without a record go to the Windows default, so prior custom or organization-managed values may not return." "INFO"
 
 if ([string]::IsNullOrWhiteSpace($Action)) {
     Write-PTWLog "No -Action provided; running Mode=$Mode for all security revert actions." "INFO"

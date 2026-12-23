@@ -131,6 +131,13 @@ public partial class MainWindowViewModel : ViewModelBase
             IsInitialized = true;
             _logger.LogInformation("UI initialized with {Count} categories.", Categories.Count);
 
+            var sessionMismatch = SessionUserChecker.GetMismatchMessage();
+            if (sessionMismatch != null)
+            {
+                ErrorMessage = sessionMismatch;
+                _logger.LogWarning("{Message}", sessionMismatch);
+            }
+
             await CheckForUpdatesAsync();
         }
         catch (Exception ex)

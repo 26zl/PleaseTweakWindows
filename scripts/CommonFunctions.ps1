@@ -764,6 +764,21 @@ function Save-PTWRegistrySnapshot {
         [pscustomobject]$entry
     })
 
+    # Values may carry the type and data the tweak is about to write (TargetKind, TargetValue). When every one
+    # of them is already there (applied by an older version), the snapshot would only hold the tweaked
+    # state, so none is kept and Restore Default uses its documented default.
+    $withTarget = @($Values | Where-Object { $_.TargetKind })
+    if ($withTarget.Count -eq @($Values).Count -and $withTarget.Count -gt 0) {
+        $allEqual = $true
+        for ($i = 0; $i -lt $entries.Count; $i++) {
+            if (-not (Test-PTWRecordEqualsTarget -Record $entries[$i] -Kind ([string]$Values[$i].TargetKind) -Value $Values[$i].TargetValue)) { $allEqual = $false; break }
+        }
+        if ($allEqual) {
+            Write-PTWDetail "SNAPSHOT ${StateName}: the values already match the tweak; nothing recorded"
+            return
+        }
+    }
+
     Write-PTWState -Name $StateName -Data ([ordered]@{
         SchemaVersion = 1
         CreatedUtc    = [DateTime]::UtcNow.ToString('o')
@@ -808,6 +823,8 @@ function Save-PTWNetworkCategorySnapshot {
         foreach ($existing in @($state.Profiles)) { $saved.Add($existing) }
     }
     foreach ($networkProfile in $Profiles) {
+        # A network that is already Public is not recorded: it would only bring Public back.
+        if ([string]$networkProfile.NetworkCategory -eq 'Public') { continue }
         $known = @($saved | Where-Object {
             $_.Name -eq [string]$networkProfile.Name -and $_.InterfaceAlias -eq [string]$networkProfile.InterfaceAlias
         })

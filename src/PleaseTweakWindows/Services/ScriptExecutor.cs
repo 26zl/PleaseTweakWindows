@@ -263,7 +263,7 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
             .ToHashSet(StringComparer.Ordinal));
 
     // Buttons that only restore and have no apply counterpart in the catalog.
-    private static readonly HashSet<string> RestoreOnlyActionIds = new(StringComparer.Ordinal) { "dns-reset" };
+    private static readonly HashSet<string> RestoreOnlyActionIds = new(StringComparer.Ordinal) { "dns-reset", "services-restore", "smart-optimize-revert", "wu-default" };
 
     internal static string? GetActionKind(string scriptName, string? action)
     {

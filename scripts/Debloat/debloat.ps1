@@ -148,6 +148,27 @@ function Get-PtwTweakedServiceName {
     }
 }
 
+# The "Start" value each service gets from the tweaked registry file, by service key name.
+function Get-PtwTweakedServiceStart {
+    param([Parameter(Mandatory)][string]$RegPath)
+
+    $prefix = '[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\'
+    $current = $null
+    $starts = @{}
+    foreach ($line in [IO.File]::ReadAllLines($RegPath, [Text.Encoding]::Unicode)) {
+        $trimmed = $line.Trim()
+        if ($trimmed.StartsWith('[')) {
+            $current = $null
+            if ($trimmed.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and $trimmed.EndsWith(']')) {
+                $current = $trimmed.Substring($prefix.Length, $trimmed.Length - $prefix.Length - 1)
+            }
+        } elseif ($current -and $trimmed -match '^"Start"=dword:([0-9a-fA-F]{8})$') {
+            $starts[$current] = [Convert]::ToInt32($Matches[1], 16)
+        }
+    }
+    return $starts
+}
+
 # Appx package names are limited to letters, digits, '.' and '-'; anything else is never embedded
 # into the generated SYSTEM task script.
 function Test-PtwPackageName {
@@ -447,6 +468,16 @@ Get-AppxPackage -AllUsers | ForEach-Object {
             }
             # Apply the protected ACL to existing children without failing on transient locks.
             & icacls.exe "$ptwRoot" /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T /C 2>&1 | Out-Null
+            # The reset above also opened the PowerShell transcript folder to every user; lock it again.
+            $transcriptDir = Join-Path $ptwRoot 'PSTranscripts'
+            $transcriptItem = Get-Item -LiteralPath $transcriptDir -Force -ErrorAction SilentlyContinue
+            if ($transcriptItem -and -not ($transcriptItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                & icacls.exe "$transcriptDir" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" 2>&1 | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Output "[!] Could not lock the PowerShell transcript folder again (icacls exit $LASTEXITCODE)."
+                    $script:PTWErrorCount++
+                }
+            }
             Remove-Item -LiteralPath $persistDir -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Path $persistDir -Force | Out-Null
             Set-Content -Path $persistScript -Value $generated -Encoding UTF8
@@ -577,8 +608,11 @@ Get-AppxPackage -AllUsers | ForEach-Object {
                 exit 1
             }
             try {
+                $targetStart = Get-PtwTweakedServiceStart -RegPath $regPath
                 $serviceValues = @(Get-PtwTweakedServiceName -RegPath $regPath | Sort-Object -Unique | ForEach-Object {
-                    @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Services\$_"; Name = 'Start' }
+                    $value = @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Services\$_"; Name = 'Start' }
+                    if ($targetStart.ContainsKey($_)) { $value.TargetKind = 'DWord'; $value.TargetValue = $targetStart[$_] }
+                    $value
                 })
                 Save-PTWRegistrySnapshot -StateName $script:PtwServicesStateName -Values $serviceValues
             } catch {

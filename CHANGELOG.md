@@ -44,6 +44,24 @@ the CycloneDX SBOM of each version are published on the
   hibernation, the active power plan, Reserved Storage, network adapter bindings and the
   SMB signing/encryption settings. The app tells the script which direction it runs in with
   `PTW_ACTION_KIND`.
+- A previous value is recorded only when Apply really changes something. A tweak applied by an older
+  version (no journal) and applied again used to store the tweaked value as "previous", so Restore Default
+  wrote it back and reported success. Values, features, tasks, hibernation, Reserved Storage, adapter
+  bindings, network categories, the lockout policy, the audit snapshot, Device Guard snapshots and the
+  service snapshot are now skipped when they already match the tweak; Restore Default then uses the
+  documented default.
+- Restore Default for exploit protection resets each mitigation Apply changed (`-Remove -Disable`, not
+  set) or puts back the recorded ON/OFF state, instead of writing explicit OFF or re-enabling.
+- Defender preferences changed by Apply are recorded and put back; the documented defaults are used only
+  without a record. DNS servers are recorded per adapter (static or DHCP) and put back by "Restore previous
+  DNS".
+- Restore Default for Credential Guard and Secure Launch removes the values when nothing was recorded,
+  instead of writing 0, which would switch them off where Windows enables them by default. The
+  PowerShell 2.0 feature is not re-enabled without a record.
+- System cleanup no longer follows junctions or symbolic links in the temp folders when deleting.
+- Persistent bloatware removal locks the PowerShell transcript folder again after resetting the ACLs.
+- A banner tells the user when the app runs as a different account than the signed-in user, since
+  per-user (HKCU) tweaks then change the other account's profile.
 - Smart network optimization keeps one merged restore record, so a second Apply can no longer replace
   the original adapter settings with its own result.
 - NetBIOS over TCP/IP is set through the registry helpers, so it is journaled and reverted.

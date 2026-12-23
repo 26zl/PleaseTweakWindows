@@ -473,9 +473,12 @@ public class ScriptExecutorTests
         var subTweaks = new TweakRegistry().GetTweaks().SelectMany(t => t.SubTweaks).ToList();
         foreach (var revert in subTweaks.Select(s => s.RevertAction).Where(a => !string.IsNullOrWhiteSpace(a)))
             ScriptExecutor.GetActionKind("privacy.ps1", revert).Should().Be("revert", revert);
+        string[] restoreOnly = ["dns-reset", "services-restore", "smart-optimize-revert", "wu-default"];
+        foreach (var restore in restoreOnly)
+            ScriptExecutor.GetActionKind("debloat.ps1", restore).Should().Be("revert", restore);
         foreach (var apply in subTweaks.Select(s => s.ApplyAction).Where(a => !string.IsNullOrWhiteSpace(a)))
         {
-            if (apply == "dns-reset" || subTweaks.Any(s => s.RevertAction == apply))
+            if (restoreOnly.Contains(apply) || subTweaks.Any(s => s.RevertAction == apply))
                 continue;
             ScriptExecutor.GetActionKind("privacy.ps1", apply).Should().Be("apply", apply);
         }

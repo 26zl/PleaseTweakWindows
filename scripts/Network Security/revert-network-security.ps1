@@ -504,7 +504,7 @@ function Invoke-Mode {
     }
 }
 
-Write-PTWLog "Restore Default applies Windows defaults; only 'Set all networks to Public' puts back state saved at Apply. Prior custom or organization-managed values are not reconstructed." "INFO"
+Write-PTWLog "Restore Default puts back the values Apply recorded; settings without a record go to the Windows default, so prior custom or organization-managed values may not return." "INFO"
 
 if ([string]::IsNullOrWhiteSpace($Action)) {
     Write-PTWLog "No -Action provided; running Mode=$Mode for all security revert actions." "INFO"

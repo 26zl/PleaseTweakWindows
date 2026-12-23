@@ -112,11 +112,12 @@ function Restore-CredentialGuardEnable {
         Write-PTWLog "Restored the Credential Guard values saved before Apply (reboot to take effect)" "SUCCESS"
         return
     }
-    # No snapshot: disable explicitly, as earlier versions did.
-    Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\CredentialGuard' -Name 'Enabled' -Type 'DWord' -Value 0
-    Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name 'LsaCfgFlags' -Type 'DWord' -Value 0
+    # No snapshot: remove the values so Windows decides again. Writing 0 would switch Credential Guard off
+    # even where Windows enables it by default.
+    Remove-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\CredentialGuard' -Name 'Enabled'
+    Remove-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name 'LsaCfgFlags'
     Clear-VbsMasterIfUnused
-    Write-PTWLog "No values were saved before Apply, so Credential Guard was disabled explicitly (LsaCfgFlags=0; reboot to take effect). Where Windows enables Credential Guard by default, delete LsaCfgFlags to return to that default." "WARNING"
+    Write-PTWLog "No values were saved before Apply, so the Credential Guard values were removed and Windows decides again (reboot to take effect)." "WARNING"
 }
 
 function Restore-VulnDriverBlocklist {
@@ -150,9 +151,10 @@ function Restore-SecureLaunch {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("System", "Revert System Guard Secure Launch")) { return }
-    Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\SystemGuard' -Name 'Enabled' -Type 'DWord' -Value 0
-    Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard' -Name 'ConfigureSystemGuardLaunch' -Type 'DWord' -Value 0
-    Write-PTWLog "Reverted System Guard Secure Launch (Enabled=0, ConfigureSystemGuardLaunch=0; reboot to take effect)" "SUCCESS"
+    # Removed rather than set to 0, so a PC where Windows turns Secure Launch on by default keeps that default.
+    Remove-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\SystemGuard' -Name 'Enabled'
+    Remove-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard' -Name 'ConfigureSystemGuardLaunch'
+    Write-PTWLog "Reverted System Guard Secure Launch (values removed or put back; reboot to take effect)" "SUCCESS"
 }
 
 function Restore-KernelDmaProtection {

@@ -366,6 +366,18 @@ function Set-AdvancedAuditPolicy {
         & auditpol.exe /backup /file:"$auditBackup" 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {
             Write-Output "[*] Saved audit-policy snapshot for a precise restore: $auditBackup"
+            # Already exactly what this tweak sets (applied by an older version): the snapshot would hold the
+            # tweaked policy, so drop it and let Restore Default use the Windows baseline.
+            try {
+                $rows = @(Import-Csv -LiteralPath $auditBackup -Header 'Machine', 'Target', 'Subcategory', 'Guid', 'Inclusion', 'Exclusion', 'Value' | Select-Object -Skip 1)
+                $setBoth = @($rows | Where-Object { $_.Guid -in $script:PtwAuditSubcategories -and [string]$_.Value -eq '3' }).Count
+                $legacyOff = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name 'SCENoApplyLegacyAuditPolicy' -ErrorAction SilentlyContinue).SCENoApplyLegacyAuditPolicy
+                if ($setBoth -eq $script:PtwAuditSubcategories.Count -and $legacyOff -eq 1) {
+                    Remove-Item -LiteralPath $auditBackup -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+                Write-Verbose "Could not compare the audit snapshot with the tweak: $($_.Exception.Message)"
+            }
         } else {
             Write-Output "[-] ERROR: could not save the current audit policy; refusing to apply a change without a precise rollback"
             $script:PTWErrorCount++

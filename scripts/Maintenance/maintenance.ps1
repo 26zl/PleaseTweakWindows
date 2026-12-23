@@ -42,6 +42,32 @@ if (Test-Path $commonFunctionsPath) {
     exit 1
 }
 
+# Delete a file or folder without following links. Windows PowerShell 5.1 Remove-Item -Recurse can follow a
+# junction or symbolic link, and the temp folders are writable by every user, so an elevated cleanup could
+# otherwise be steered into deleting another folder's contents. Returns the number of items skipped.
+function Remove-PTWTempItem {
+    param([Parameter(Mandatory)][string]$Path)
+    $skipped = 0
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        $isLink = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        if ($item.PSIsContainer) {
+            if (-not $isLink) {
+                foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($Path)) {
+                    $skipped += Remove-PTWTempItem -Path $child
+                }
+            }
+            [IO.Directory]::Delete($Path)
+        } else {
+            if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) { [IO.File]::SetAttributes($Path, [IO.FileAttributes]::Normal) }
+            [IO.File]::Delete($Path)
+        }
+    } catch {
+        $skipped++
+    }
+    return $skipped
+}
+
 #region Action Dispatcher
 switch ($Action.ToLowerInvariant()) {
 
@@ -119,15 +145,16 @@ switch ($Action.ToLowerInvariant()) {
         if (-not [string]::IsNullOrWhiteSpace($localAppData)) {
             $paths = @((Join-Path $localAppData 'Temp')) + $paths
         }
-        $cleanupErrors = @()
+        $skippedItems = 0
         foreach ($p in $paths) {
             # Keep the app's extracted scripts; later actions in this session run from there.
-            Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -notlike 'pleasetweakwindows-scripts-*' } |
-                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable +cleanupErrors
+            foreach ($entry in @(Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -notlike 'pleasetweakwindows-scripts-*' })) {
+                $skippedItems += Remove-PTWTempItem -Path $entry.FullName
+            }
         }
-        if ($cleanupErrors.Count -gt 0) {
-            Write-Output "[!] Cleanup completed with $($cleanupErrors.Count) item(s) skipped (typically files currently in use)."
+        if ($skippedItems -gt 0) {
+            Write-Output "[!] Cleanup completed with $skippedItems item(s) skipped (typically files currently in use)."
         } else {
             Write-Output "[+] SUCCESS: System cleanup complete (the Recycle Bin was not touched)"
         }
