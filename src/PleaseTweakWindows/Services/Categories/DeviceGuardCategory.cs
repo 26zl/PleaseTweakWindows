@@ -7,8 +7,8 @@ public sealed partial class TweakRegistry
     // LSA protection, Memory Integrity and Credential Guard save the values they change at Apply.
     private const string SnapshotRevertWarning =
         "'{0}' puts back the values this setting had before you applied it, then needs a reboot.\n\n" +
-        "If the tweak was applied by an older version, no values were saved: the setting is then turned off instead, " +
-        "even if Windows had it on by default. Check Windows Security > Device security after the reboot.";
+        "If the tweak was applied by an older version, no values were saved: the values are then removed. LSA protection and Memory Integrity are turned off, " +
+        "even if Windows had them on by default; for Credential Guard Windows decides again. Check Windows Security > Device security after the reboot.";
 
     private static Tweak BuildDeviceGuard() => new(
         "Device Guard",

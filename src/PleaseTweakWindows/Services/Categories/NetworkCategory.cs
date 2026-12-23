@@ -28,6 +28,6 @@ public sealed partial class TweakRegistry
                     "This can reduce throughput on some LANs or increase latency.",
             },
             new SubTweak("Restore Smart Network Defaults", "smart-optimize-revert",
-                "Restore multimedia network defaults and the latest adapter settings snapshot created by Smart Network Optimization"),
+                "Restore multimedia network defaults and the adapter settings recorded before the first Smart Network Optimization (adapter settings changed since then are not tracked)"),
         ]);
 }

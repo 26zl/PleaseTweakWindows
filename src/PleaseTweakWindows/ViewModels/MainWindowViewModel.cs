@@ -179,18 +179,25 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
+    // Set once the user agreed to stop the running work, so closing the window is not intercepted again.
+    public bool CloseConfirmed { get; private set; }
+
     [RelayCommand]
     private async Task HandleCloseAsync()
     {
         try
         {
-            if (_executor.HasActiveOperations)
+            // IsScriptsRunning also covers the gaps between the scripts of a batch, when no process is running.
+            if (!CloseConfirmed && (_executor.HasActiveOperations || IsScriptsRunning))
             {
                 var cancel = await _dialogService.ShowCancelConfirmationAsync();
                 if (!cancel)
                     return;
 
+                CloseConfirmed = true;
                 _executor.CancelAllOperations();
+                // Nothing may start after the window is gone, or it would run on without the app.
+                _executor.Shutdown();
             }
         }
         catch (Exception ex)

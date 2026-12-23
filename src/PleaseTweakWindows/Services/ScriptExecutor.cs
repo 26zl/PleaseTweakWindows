@@ -61,6 +61,8 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
     private CancellationTokenSource _globalCts = new();
     private volatile string? _scriptsBaseDir;
     private long _keyCounter;
+    // Set by Shutdown: no script may start once the app is closing, or it would outlive the app unattended.
+    private volatile bool _shuttingDown;
 
     public bool HasActiveOperations => !_activeProcesses.IsEmpty;
 
@@ -109,6 +111,11 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
 
     public async Task<int> RunScriptAsync(string scriptPath, string? action, Action<string>? onOutput, CancellationToken cancellationToken = default)
     {
+        if (_shuttingDown)
+        {
+            onOutput?.Invoke("[!] The app is closing - script not started");
+            return CancelledExitCode;
+        }
         if (!IsValidScriptPath(scriptPath))
         {
             RejectWithError($"Invalid script path: {scriptPath}", scriptPath, action, onOutput);
@@ -214,9 +221,12 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
         }
 
         psi.Environment["PTW_EMBEDDED"] = "1";
+        // The environment is inherited from the account that started the app: set or clear, never pass through.
         var kind = GetActionKind(scriptName, action);
         if (kind != null)
             psi.Environment["PTW_ACTION_KIND"] = kind;
+        else
+            psi.Environment.Remove("PTW_ACTION_KIND");
         psi.Environment["PTW_LOG_DIR"] = AppPaths.GetLogsDirectory();
         if (!string.IsNullOrWhiteSpace(scriptsBaseDir))
         {
@@ -240,6 +250,11 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
             psi.Environment["SystemRoot"] = windowsDirectory;
             psi.Environment["windir"] = windowsDirectory;
             psi.Environment["ComSpec"] = Path.Combine(systemDirectory, "cmd.exe");
+            // Without this, modules that scripts load by name (NetAdapter, Defender, ...) are also searched for in the
+            // signed-in user's writable Documents folder, and the script runs elevated.
+            psi.Environment["PSModulePath"] = string.Join(Path.PathSeparator,
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsPowerShell", "Modules"),
+                Path.Combine(systemDirectory, "WindowsPowerShell", "v1.0", "Modules"));
             psi.Environment["PATH"] = string.Join(Path.PathSeparator,
                 systemDirectory,
                 windowsDirectory,
@@ -311,8 +326,18 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
             Process? process = null;
             try
             {
+                if (_shuttingDown)
+                {
+                    onOutput?.Invoke("[!] The app is closing - script not started");
+                    exitCode = CancelledExitCode;
+                    cancelledByUser = true;
+                    return exitCode;
+                }
                 process = _processRunner.Start(psi);
                 _activeProcesses[processKey] = process;
+                // Shutdown may have run between the check above and the registration, and would have missed this process.
+                if (_shuttingDown)
+                    try { process.Kill(entireProcessTree: true); } catch { }
 
                 // Apply one timeout to output reads and process exit.
                 using var timeoutCts = new CancellationTokenSource(GetTimeout(action));
@@ -541,6 +566,7 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
 
     public void Shutdown()
     {
+        _shuttingDown = true;
         foreach (var (_, process) in _activeProcesses)
         {
             try { process.Kill(entireProcessTree: true); }

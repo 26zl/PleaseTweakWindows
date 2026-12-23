@@ -23,9 +23,9 @@ public sealed class DialogService : IDialogService
         "'{0}' will make changes to your system.\n\n" +
         "Are you sure you want to proceed?";
     private const string RestoreDefaultsWarning =
-        "'{0}' will restore the Windows default for this setting.\n\n" +
-        "This is not an exact undo: any custom or organization-managed value that existed before PleaseTweakWindows may be overwritten. " +
-        "Continue only if restoring the Windows default is what you intend.";
+        "'{0}' will restore this setting.\n\n" +
+        "It puts back the value that was recorded when this tweak was applied. Where nothing was recorded (the tweak was applied by an older version or by another tool), " +
+        "it writes the documented Windows default instead, which can replace a custom or organization-managed value.";
 
     // Derive confirmation and high-risk actions from the tweak model.
     private readonly HashSet<string> _destructiveActions;

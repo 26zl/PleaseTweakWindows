@@ -492,4 +492,44 @@ public class ScriptExecutorTests
         ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\revert-privacy.ps1", "x")
             .Environment["PTW_ACTION_KIND"].Should().Be("revert");
     }
+
+    [Fact]
+    public void BuildPsi_DoesNotPassAnInheritedActionKindToScriptsWithoutOne()
+    {
+        var previous = Environment.GetEnvironmentVariable("PTW_ACTION_KIND");
+        Environment.SetEnvironmentVariable("PTW_ACTION_KIND", "revert");
+        try
+        {
+            var psi = ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\create_restore_point.ps1", null);
+            psi.Environment.ContainsKey("PTW_ACTION_KIND").Should().BeFalse();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PTW_ACTION_KIND", previous);
+        }
+    }
+
+    [Fact]
+    public void BuildPsi_LimitsModuleSearchToSystemLocations()
+    {
+        var psi = ScriptExecutor.BuildScriptProcessStartInfo(
+            @"C:\extract\privacy.ps1", "telemetry-off", @"C:\extract", @"C:\protected-state");
+
+        var paths = psi.Environment["PSModulePath"]!.Split(Path.PathSeparator);
+        paths.Should().HaveCount(2);
+        paths.Should().OnlyContain(p => !p.Contains("Documents", StringComparison.OrdinalIgnoreCase));
+        paths.Should().Contain(p => p.StartsWith(Environment.SystemDirectory, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task RunScriptAsync_AfterShutdown_StartsNothing()
+    {
+        _executor.Shutdown();
+        var lines = new List<string>();
+
+        var exit = await _executor.RunScriptAsync(@"C:\extract\privacy.ps1", "telemetry-off", lines.Add, TestContext.Current.CancellationToken);
+
+        exit.Should().Be(ScriptExecutor.CancelledExitCode);
+        _mockRunner.Verify(r => r.Start(It.IsAny<System.Diagnostics.ProcessStartInfo>()), Times.Never);
+    }
 }

@@ -41,16 +41,12 @@ public partial class MainWindow : Window
         if (DataContext is MainWindowViewModel vm)
         {
             // Route closing through the view model while operations are active.
-            var services = App.Services;
-            if (services != null)
+            var executor = App.Services?.GetService(typeof(Services.IScriptExecutor)) as Services.IScriptExecutor;
+            if (!vm.CloseConfirmed && (vm.IsScriptsRunning || executor?.HasActiveOperations == true))
             {
-                var executor = (Services.IScriptExecutor)services.GetService(typeof(Services.IScriptExecutor))!;
-                if (executor != null && executor.HasActiveOperations)
-                {
-                    e.Cancel = true;
-                    await vm.HandleCloseCommand.ExecuteAsync(null);
-                    return;
-                }
+                e.Cancel = true;
+                await vm.HandleCloseCommand.ExecuteAsync(null);
+                return;
             }
         }
         base.OnClosing(e);
