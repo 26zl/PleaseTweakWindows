@@ -504,10 +504,12 @@ jobs:
         include:
           - name: privacy
             args: "-Group 'Privacy Security'"
-          - name: network security 1/2
-            args: "-Group 'Network Security' -Part 1/2"
-          - name: network security 2/2
-            args: "-Group 'Network Security' -Part 2/2"
+          - name: network security 1/3
+            args: "-Group 'Network Security' -Part 1/3"
+          - name: network security 2/3
+            args: "-Group 'Network Security' -Part 2/3"
+          - name: network security 3/3
+            args: "-Group 'Network Security' -Part 3/3"
           - name: system security
             args: "-Group 'System Security'"
           - name: defender, exploit protection, device guard, edge

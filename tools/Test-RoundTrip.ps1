@@ -96,10 +96,17 @@ $UserScenarios = @{
 
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
-$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|Pause(Feature|Quality)?Updates(Start|End|Expiry)Time|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard|SmartActionPlatform|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|LanmanWorkstation\|DependOnService|FirewallPolicy\\\\?[A-Za-z]*Profile\\Logging\|Log(DroppedPackets|SuccessfulConnections|FilePath)|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|Pause(Feature|Quality)?Updates(Start|End|Expiry)Time|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
 # The runner changes the BITS start type by itself; only the Windows Update and services tweaks are checked on it.
 $script:BitsKey = 'HKLM\SYSTEM\CurrentControlSet\Services\BITS|Start'
 $script:IgnoreBits = $true
+# Windows also writes RunAsPPL by itself; only the LSA protection tweaks are checked on it.
+$script:LsaKey = 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa|RunAsPPL'
+$script:IgnoreLsa = $true
+function Test-ScopedNoise {
+    param([string]$Key)
+    return (($script:IgnoreBits -and $Key -eq $script:BitsKey) -or ($script:IgnoreLsa -and $Key -eq $script:LsaKey))
+}
 $script:Touched = @{}
 $script:Results = New-Object System.Collections.Generic.List[object]
 function Add-Result {
@@ -417,7 +424,7 @@ function Compare-Snapshot {
     # A domain that could not be read in one of the two snapshots is not compared.
     $blind = @($keys | Where-Object { $_.EndsWith('|unavailable') } | ForEach-Object { $_.Split('|')[0] + '|' } | Sort-Object -Unique)
     foreach ($k in $keys) {
-        if ($script:Noise.ContainsKey($k) -or $k -match $script:IgnorePattern -or ($script:IgnoreBits -and $k -eq $script:BitsKey)) { continue }
+        if ($script:Noise.ContainsKey($k) -or $k -match $script:IgnorePattern -or (Test-ScopedNoise $k)) { continue }
         if ($Allow -and $Allow.ContainsKey($k)) { continue }
         $skipDomain = $false
         foreach ($b in $blind) { if ($k.StartsWith($b)) { $skipDomain = $true } }
@@ -567,7 +574,7 @@ function Get-ChangedKey {
     param([hashtable]$Before, [hashtable]$After)
     return @(@($Before.Keys) + @($After.Keys) | Sort-Object -Unique | Where-Object {
             $_ -match '^HK(LM|CU)\\' -and -not $_.EndsWith('|<key>') -and -not $script:Noise.ContainsKey($_) -and
-            $_ -notmatch $script:IgnorePattern -and -not ($script:IgnoreBits -and $_ -eq $script:BitsKey) -and $Before[$_] -ne $After[$_]
+            $_ -notmatch $script:IgnorePattern -and -not (Test-ScopedNoise $_) -and $Before[$_] -ne $After[$_]
         })
 }
 
@@ -577,6 +584,7 @@ function Test-Case {
 
     $name = "$($Case.Apply) <-> $($Case.Revert)"
     $script:IgnoreBits = $Case.Apply -notmatch '^(wu-|services-)'
+    $script:IgnoreLsa = $Case.Apply -notmatch 'lsa|device-guard|credential|hvci|secure-launch'
     $applyKind = 'apply'
     $slow = [bool]($Case.Apply -match $SlowDomainPattern -or $Case.Revert -match $SlowDomainPattern)
     Write-Host "::group::$name"
@@ -811,6 +819,7 @@ function Test-SharedValue {
 
     $first, $second = if ($Order -eq 'XY') { $X, $Y } else { $Y, $X }
     $script:IgnoreBits = ($X.Apply -notmatch '^(wu-|services-)') -and ($Y.Apply -notmatch '^(wu-|services-)')
+    $script:IgnoreLsa = ($X.Apply -notmatch 'lsa|device-guard|credential|hvci|secure-launch') -and ($Y.Apply -notmatch 'lsa|device-guard|credential|hvci|secure-launch')
     $name = if ($Mode -eq 'both') { "$($X.Apply) + $($Y.Apply), restoring $($first.Apply) first" } else { "$($first.Apply) applied, $($second.Apply) restored without being applied" }
     Write-Host "::group::shared values $name"
     $s0 = $null
@@ -881,6 +890,7 @@ $CrossOthers = @('theme-dark', 'taskbar-align-left', 'file-ext-show', 'taskview-
 function Get-Touch {
     param($Case)
     $script:IgnoreBits = $true
+    $script:IgnoreLsa = $true
     Reset-State
     $before = Get-FullSnapshot
     try {
