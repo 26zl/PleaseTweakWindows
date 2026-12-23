@@ -214,6 +214,9 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
         }
 
         psi.Environment["PTW_EMBEDDED"] = "1";
+        var kind = GetActionKind(scriptName, action);
+        if (kind != null)
+            psi.Environment["PTW_ACTION_KIND"] = kind;
         psi.Environment["PTW_LOG_DIR"] = AppPaths.GetLogsDirectory();
         if (!string.IsNullOrWhiteSpace(scriptsBaseDir))
         {
@@ -248,6 +251,24 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
         psi.Environment["PTW_TRANSCRIPT"] = "1";
 #endif
         return psi;
+    }
+
+    // Restore Default actions: the scripts read this to put back the value Apply recorded.
+    private static readonly Lazy<HashSet<string>> RevertActionIds = new(() =>
+        new TweakRegistry().GetTweaks()
+            .SelectMany(t => t.SubTweaks)
+            .Select(s => s.RevertAction)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Select(a => a!)
+            .ToHashSet(StringComparer.Ordinal));
+
+    internal static string? GetActionKind(string scriptName, string? action)
+    {
+        if (scriptName.StartsWith("revert-", StringComparison.OrdinalIgnoreCase))
+            return "revert";
+        if (action == null)
+            return null;
+        return RevertActionIds.Value.Contains(action) ? "revert" : "apply";
     }
 
     private async Task<int> ExecuteScriptAsync(

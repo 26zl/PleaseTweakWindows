@@ -253,6 +253,8 @@ function Set-RegValueSafe {
     Write-PTWDetail "SET $Type $Path\$Name = $Value"
     try {
         if ($PSCmdlet.ShouldProcess("$Path\\$Name", "Set registry value")) {
+            if (Invoke-PTWJournalRestore -Path $Path -Name $Name) { return }
+            Add-PTWJournalEntry -Path $Path -Name $Name
             if (-not (Test-Path -LiteralPath $Path)) {
                 New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
                 Write-PTWDetail "  Created registry key: $Path"
@@ -295,6 +297,17 @@ function Remove-RegValueSafe {
     )
     $Path = ConvertTo-PSDrivePath $Path
     Write-PTWDetail "REMOVE value $Path\$Name"
+    # A value recorded before Apply is put back instead of being removed.
+    if (-not $WhatIfPreference) {
+        try {
+            if (Invoke-PTWJournalRestore -Path $Path -Name $Name) { return }
+        } catch {
+            $script:PTWErrorCount++
+            Write-PTWDetail "  FAILED: $($_.Exception.Message)" "ERROR"
+            Write-Warning "Failed to restore ${Path}\${Name}: $($_.Exception.Message)"
+            return
+        }
+    }
     # Treat an already-absent registry value as a successful restore.
     if (-not (Test-Path -LiteralPath $Path)) {
         Write-PTWDetail "  SKIP (key not found - already default)"
@@ -306,6 +319,7 @@ function Remove-RegValueSafe {
     }
     try {
         if ($PSCmdlet.ShouldProcess("$Path\\$Name", "Remove registry value")) {
+            Add-PTWJournalEntry -Path $Path -Name $Name
             Remove-ItemProperty -Path $Path -Name $Name -ErrorAction Stop
             Write-PTWDetail "  OK (removed)"
         }
@@ -339,6 +353,7 @@ function Remove-RegKeySafe {
         if ($PSCmdlet.ShouldProcess($Path, "Remove registry key")) {
             Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
             Write-PTWDetail "  OK (key removed)"
+            Restore-PTWJournalUnderKey -Path $Path
         }
     } catch {
         $script:PTWErrorCount++
@@ -364,6 +379,8 @@ function Set-RegistryDefaultValueSafe {
     Write-PTWDetail "SET default $Path\(Default) = $Value"
     try {
         if ($PSCmdlet.ShouldProcess("$Path\\(Default)", "Set registry default value")) {
+            if (Invoke-PTWJournalRestore -Path $Path -Name '(Default)') { return }
+            Add-PTWJournalEntry -Path $Path -Name '(Default)'
             if (-not (Test-Path -LiteralPath $Path)) {
                 New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
                 Write-PTWDetail "  Created registry key: $Path"
@@ -430,6 +447,7 @@ function Disable-OptionalFeaturesSafe {
     foreach ($f in $Names) {
         try {
             $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop
+            if ($feat) { Save-PTWPreviousState -StateName 'optional-features.json' -Key $f -Data @{ State = [string]$feat.State } }
             if ($feat -and $feat.State -ne 'Disabled') {
                 Disable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -ErrorAction Stop | Out-Null
             }
@@ -449,6 +467,7 @@ function Remove-WindowsCapabilitiesSafe {
                 Where-Object { $_.State -ne 'NotPresent' } |
                 ForEach-Object {
                     if ($PSCmdlet.ShouldProcess($_.Name, "Remove Windows capability")) {
+                        Save-PTWPreviousState -StateName 'capabilities.json' -Key $_.Name -Data @{ State = 'Installed' }
                         Remove-WindowsCapability -Online -Name $_.Name -ErrorAction Stop | Out-Null
                     }
                 }
@@ -493,6 +512,7 @@ function Enable-OptionalFeaturesSafe {
     foreach ($f in $Names) {
         try {
             $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction Stop
+            if ($feat) { Save-PTWPreviousState -StateName 'optional-features.json' -Key $f -Data @{ State = [string]$feat.State } }
             if ($feat -and $feat.State -ne 'Enabled') {
                 Enable-WindowsOptionalFeature -Online -FeatureName $f -All -NoRestart -ErrorAction Stop | Out-Null
             }
@@ -507,13 +527,16 @@ function Add-WindowsCapabilitiesSafe {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param([string[]]$Patterns)
 
+    # Only capabilities that Apply removed are added back; a capability that was never installed is not.
+    $removedByApply = @(Get-PTWPreviousState -StateName 'capabilities.json' | ForEach-Object { [string]$_.Key })
     foreach ($capPattern in $Patterns) {
         try {
             Get-WindowsCapability -Online -Name $capPattern -ErrorAction Stop |
-                Where-Object { $_.State -eq 'NotPresent' } |
+                Where-Object { $_.State -eq 'NotPresent' -and ($removedByApply.Count -eq 0 -or $removedByApply -contains $_.Name) } |
                 ForEach-Object {
                     if ($PSCmdlet.ShouldProcess($_.Name, "Add Windows capability")) {
                         Add-WindowsCapability -Online -Name $_.Name -ErrorAction Stop | Out-Null
+                        Remove-PTWStateItem -StateName 'capabilities.json' -Keys @($_.Name)
                     }
                 }
         } catch {
@@ -703,34 +726,14 @@ function Restore-PTWRegistrySnapshot {
 
     $errorsBefore = $script:PTWErrorCount
     foreach ($entry in @($state.Values)) {
-        $path = [string]$entry.Path
-        $name = [string]$entry.Name
-        if ($entry.Existed) {
-            $kind = [string]$entry.Kind
-            if ($kind -notin @('DWord', 'QWord', 'String', 'ExpandString', 'MultiString', 'Binary')) {
-                Write-Warning "Cannot restore ${path}\${name}: unsupported registry type '$kind'."
-                $script:PTWErrorCount++
-                continue
-            }
-            $value = switch ($kind) {
-                'Binary'      { [Convert]::FromBase64String([string]$entry.Value) }
-                'MultiString' { [string[]]@($entry.Value) }
-                default       { $entry.Value }
-            }
-            Set-RegValueSafe -Path $path -Name $name -Type $kind -Value $value
-        } else {
-            Remove-RegValueSafe -Path $path -Name $name
-            if (-not $entry.KeyExisted) {
-                $key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
-                if ($key -and $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) {
-                    Remove-RegKeySafe -Path $path
-                }
-            }
-        }
+        Restore-PTWRegistryEntry -Entry $entry
     }
 
     if ($script:PTWErrorCount -eq $errorsBefore) {
         Remove-PTWState -Name $StateName
+        foreach ($entry in @($state.Values)) {
+            Remove-PTWJournalEntry -Key (Get-PTWJournalKey -Path ([string]$entry.Path) -Name ([string]$entry.Name))
+        }
     } else {
         Write-Warning "Some values from '$StateName' could not be restored; the saved record was kept so Restore Default can be retried."
     }
@@ -826,6 +829,331 @@ function Restore-PTWNetworkCategorySnapshot {
     } else {
         Remove-PTWState -Name $stateName
     }
+}
+#endregion
+
+#region Registry journal
+# Every registry write made through the helpers above records the value it replaces (existence, type and
+# data) in the protected state folder the first time it is touched. Restore Default then puts that value
+# back. Without a record, or when the app did not say whether this is an Apply or a Restore, the helpers
+# behave as before: Apply writes, Restore removes or writes the documented default.
+$script:PTWActionKind = switch ([string]$env:PTW_ACTION_KIND) { 'apply' { 'Apply' } 'revert' { 'Revert' } default { $null } }
+$script:PTWJournalName = 'registry-journal.json'
+$script:PTWJournalSuspended = $false
+$script:PTWJournalSeen = @{}
+$script:PTWJournalRestored = @{}
+$script:PTWJournalCache = $null
+$script:PTWJournalCacheLoaded = $false
+
+# The app may run several scripts at once, so every read-modify-write of a state file is serialised.
+function Invoke-PTWStateLock {
+    param([Parameter(Mandatory)][scriptblock]$Script)
+
+    $mutex = New-Object System.Threading.Mutex($false, 'Local\PleaseTweakWindows-state')
+    $held = $false
+    try {
+        try { $held = $mutex.WaitOne(30000) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) { throw 'Timed out waiting for the PleaseTweakWindows state lock.' }
+        & $Script
+    } finally {
+        if ($held) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
+function Get-PTWJournalKey {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+    $normalized = [regex]::Replace((ConvertTo-PSDrivePath $Path), '\\+', '\').TrimEnd('\')
+    return ("$normalized|$Name").ToLowerInvariant()
+}
+
+# Read one value as the journal stores it: key existence, value existence, registry type and data.
+function Get-PTWRegistryValueRecord {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+
+    $entry = [ordered]@{
+        Path       = $Path
+        Name       = $Name
+        KeyExisted = $false
+        Existed    = $false
+        Kind       = $null
+        Value      = $null
+    }
+    $valueName = if ($Name -eq '(Default)') { '' } else { $Name }
+    $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($key) {
+        $entry.KeyExisted = $true
+        if (@($key.GetValueNames()) -contains $valueName) {
+            $kind = $key.GetValueKind($valueName).ToString()
+            $raw = $key.GetValue($valueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $entry.Existed = $true
+            $entry.Kind = $kind
+            $entry.Value = if ($kind -eq 'Binary') { [Convert]::ToBase64String([byte[]]$raw) } else { $raw }
+        }
+    }
+    return [pscustomobject]$entry
+}
+
+function Read-PTWJournalEntry {
+    $state = Read-PTWState -Name $script:PTWJournalName
+    if ($null -eq $state) { return @() }
+    return @($state.Entries)
+}
+
+# Apply side: remember the value about to be replaced. A key that already has a record keeps it, so a
+# second Apply (which would see the first Apply's values) never overwrites the original. Throws when the
+# record cannot be saved, so the caller does not change the value.
+function Add-PTWJournalEntry {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+
+    if ($script:PTWActionKind -ne 'Apply' -or $script:PTWJournalSuspended) { return }
+    $psPath = ConvertTo-PSDrivePath $Path
+    $key = Get-PTWJournalKey -Path $psPath -Name $Name
+    if ($script:PTWJournalSeen.ContainsKey($key)) { return }
+
+    Invoke-PTWStateLock {
+        $entries = @(Read-PTWJournalEntry)
+        if (@($entries | Where-Object { $_.Key -eq $key }).Count -eq 0) {
+            $record = Get-PTWRegistryValueRecord -Path $psPath -Name $Name
+            $entries += [pscustomobject][ordered]@{
+                Key         = $key
+                Path        = $record.Path
+                Name        = $record.Name
+                KeyExisted  = $record.KeyExisted
+                Existed     = $record.Existed
+                Kind        = $record.Kind
+                Value       = $record.Value
+                RecordedUtc = [DateTime]::UtcNow.ToString('o')
+            }
+            Write-PTWState -Name $script:PTWJournalName -Data ([ordered]@{ SchemaVersion = 1; Entries = $entries })
+            Write-PTWDetail "JOURNAL recorded previous value of $psPath\$Name (existed: $($record.Existed))"
+        }
+    }
+    $script:PTWJournalSeen[$key] = $true
+}
+
+# Put one recorded value back. Values that did not exist are removed, and a key that Apply created is
+# removed again when it is left empty.
+function Restore-PTWRegistryEntry {
+    param([Parameter(Mandatory)]$Entry)
+
+    $path = [string]$Entry.Path
+    $name = [string]$Entry.Name
+    $previous = $script:PTWJournalSuspended
+    $script:PTWJournalSuspended = $true
+    try {
+        if ($Entry.Existed) {
+            $kind = [string]$Entry.Kind
+            if ($kind -notin @('DWord', 'QWord', 'String', 'ExpandString', 'MultiString', 'Binary')) {
+                Write-Warning "Cannot restore ${path}\${name}: unsupported registry type '$kind'."
+                $script:PTWErrorCount++
+                return
+            }
+            $value = switch ($kind) {
+                'Binary'      { [Convert]::FromBase64String([string]$Entry.Value) }
+                'MultiString' { [string[]]@($Entry.Value) }
+                default       { $Entry.Value }
+            }
+            Set-RegValueSafe -Path $path -Name $name -Type $kind -Value $value
+        } else {
+            Remove-RegValueSafe -Path $path -Name $name
+            if (-not $Entry.KeyExisted) {
+                $key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+                if ($key -and $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) {
+                    Remove-RegKeySafe -Path $path
+                }
+            }
+        }
+    } finally {
+        $script:PTWJournalSuspended = $previous
+    }
+}
+
+function Remove-PTWJournalEntry {
+    param([Parameter(Mandatory)][string]$Key)
+
+    $target = $Key
+    try {
+        Invoke-PTWStateLock {
+            $entries = @(Read-PTWJournalEntry)
+            $kept = @($entries | Where-Object { $_.Key -ne $target })
+            if ($kept.Count -eq $entries.Count) { return }
+            if ($kept.Count -eq 0) {
+                Remove-PTWState -Name $script:PTWJournalName
+            } else {
+                Write-PTWState -Name $script:PTWJournalName -Data ([ordered]@{ SchemaVersion = 1; Entries = $kept })
+            }
+        }
+    } catch {
+        Write-Warning "Could not update the saved registry values: $($_.Exception.Message)"
+    }
+    $script:PTWJournalCacheLoaded = $false
+}
+
+# Restore side: returns $true when the key had a record, which was put back instead of the caller's value.
+# A record is consumed only after it was restored, so a failed restore can be retried.
+function Invoke-PTWJournalRestore {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+
+    if ($script:PTWActionKind -ne 'Revert' -or $script:PTWJournalSuspended) { return $false }
+    $key = Get-PTWJournalKey -Path $Path -Name $Name
+    if ($script:PTWJournalRestored.ContainsKey($key)) { return $true }
+
+    if (-not $script:PTWJournalCacheLoaded) {
+        try {
+            $script:PTWJournalCache = @(Read-PTWJournalEntry)
+        } catch {
+            Write-Warning "The saved registry values are unreadable ($($_.Exception.Message)); using Windows defaults."
+            $script:PTWJournalCache = @()
+        }
+        $script:PTWJournalCacheLoaded = $true
+    }
+    $entry = @($script:PTWJournalCache | Where-Object { $_.Key -eq $key }) | Select-Object -First 1
+    if (-not $entry) { return $false }
+
+    $errorsBefore = $script:PTWErrorCount
+    Restore-PTWRegistryEntry -Entry $entry
+    $script:PTWJournalRestored[$key] = $true
+    if ($script:PTWErrorCount -eq $errorsBefore) {
+        Write-PTWDetail "JOURNAL restored previous value of $Path\$Name"
+        Remove-PTWJournalEntry -Key $key
+    }
+    return $true
+}
+
+# Removing a whole key also removes values that existed before Apply: write the recorded ones back.
+function Restore-PTWJournalUnderKey {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if ($script:PTWActionKind -ne 'Revert' -or $script:PTWJournalSuspended) { return }
+    $prefix = (Get-PTWJournalKey -Path $Path -Name '').TrimEnd('|') + '\'
+    try { $entries = @(Read-PTWJournalEntry) } catch { return }
+    foreach ($entry in @($entries | Where-Object { ([string]$_.Key).StartsWith($prefix) })) {
+        $key = [string]$entry.Key
+        if ($script:PTWJournalRestored.ContainsKey($key)) { continue }
+        if (-not $entry.Existed) {
+            # The value did not exist before Apply, and the key removal took it away.
+            Remove-PTWJournalEntry -Key $key
+            continue
+        }
+        $errorsBefore = $script:PTWErrorCount
+        Restore-PTWRegistryEntry -Entry $entry
+        $script:PTWJournalRestored[$key] = $true
+        if ($script:PTWErrorCount -eq $errorsBefore) { Remove-PTWJournalEntry -Key $key }
+    }
+}
+
+# For values that are changed outside the helpers (cmdlets such as Set-SmbServerConfiguration): record
+# the value as it is before the cmdlet runs. No effect on Restore.
+function Register-PTWRegistryValue {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string[]]$Names)
+    foreach ($name in $Names) { Add-PTWJournalEntry -Path $Path -Name $name }
+}
+#endregion
+
+#region Previous state of settings outside the registry
+# Items keyed by name (a feature, a task, an adapter binding ...) recorded before the first Apply. An
+# existing key is never overwritten, so a second Apply cannot replace the original with its own result.
+function Get-PTWStateItem {
+    param([Parameter(Mandatory)][string]$StateName)
+    $state = Read-PTWState -Name $StateName
+    if ($null -eq $state) { return @() }
+    return @($state.Items)
+}
+
+function Add-PTWStateItem {
+    param([Parameter(Mandatory)][string]$StateName, [Parameter(Mandatory)][object[]]$Items)
+
+    $name = $StateName
+    $new = $Items
+    Invoke-PTWStateLock {
+        $existing = @(Get-PTWStateItem -StateName $name)
+        $known = @($existing | ForEach-Object { [string]$_.Key })
+        $added = @($new | Where-Object { $known -notcontains [string]$_.Key })
+        if ($added.Count -gt 0) {
+            Write-PTWState -Name $name -Data ([ordered]@{
+                SchemaVersion = 1
+                UpdatedUtc    = [DateTime]::UtcNow.ToString('o')
+                Items         = @($existing + $added)
+            })
+        }
+    }
+}
+
+function Remove-PTWStateItem {
+    param([Parameter(Mandatory)][string]$StateName, [Parameter(Mandatory)][string[]]$Keys)
+
+    $name = $StateName
+    $drop = $Keys
+    try {
+        Invoke-PTWStateLock {
+            $existing = @(Get-PTWStateItem -StateName $name)
+            $kept = @($existing | Where-Object { $drop -notcontains [string]$_.Key })
+            if ($kept.Count -eq $existing.Count) { return }
+            if ($kept.Count -eq 0) {
+                Remove-PTWState -Name $name
+            } else {
+                Write-PTWState -Name $name -Data ([ordered]@{
+                    SchemaVersion = 1
+                    UpdatedUtc    = [DateTime]::UtcNow.ToString('o')
+                    Items         = $kept
+                })
+            }
+        }
+    } catch {
+        Write-Warning "Could not update the saved state '$StateName': $($_.Exception.Message)"
+    }
+}
+
+# Apply side. Throws when the item cannot be saved, so the caller leaves the setting unchanged.
+function Save-PTWPreviousState {
+    param(
+        [Parameter(Mandatory)][string]$StateName,
+        [Parameter(Mandatory)][string]$Key,
+        [hashtable]$Data = @{}
+    )
+    if ($script:PTWActionKind -ne 'Apply') { return }
+    Add-PTWStateItem -StateName $StateName -Items @([pscustomobject]($Data + @{ Key = $Key }))
+}
+
+# Restore side: the saved items, or an empty list when this is not a Restore or nothing was saved.
+function Get-PTWPreviousState {
+    param([Parameter(Mandatory)][string]$StateName)
+    if ($script:PTWActionKind -ne 'Revert') { return @() }
+    try {
+        return @(Get-PTWStateItem -StateName $StateName)
+    } catch {
+        Write-Warning "The saved state '$StateName' is unreadable ($($_.Exception.Message)); using Windows defaults."
+        return @()
+    }
+}
+
+function Test-PTWFeatureEnabled {
+    param([string]$State)
+    return $State -in @('Enabled', 'EnablePending')
+}
+
+# Put optional features back the way they were before Apply (or apply Fallback to features with no record).
+function Restore-PTWFeatureState {
+    param(
+        [Parameter(Mandatory)][string[]]$Names,
+        [ValidateSet('Enable', 'Disable', 'None')][string]$Fallback = 'None'
+    )
+
+    $saved = @{}
+    foreach ($item in (Get-PTWPreviousState -StateName 'optional-features.json')) { $saved[[string]$item.Key] = [string]$item.State }
+    $done = New-Object System.Collections.Generic.List[string]
+    foreach ($name in $Names) {
+        $target = $Fallback
+        if ($saved.ContainsKey($name)) { $target = if (Test-PTWFeatureEnabled $saved[$name]) { 'Enable' } else { 'Disable' } }
+        $errorsBefore = $script:PTWErrorCount
+        switch ($target) {
+            'Enable'  { Enable-OptionalFeaturesSafe -Names @($name) }
+            'Disable' { Disable-OptionalFeaturesSafe -Names @($name) }
+        }
+        if ($saved.ContainsKey($name) -and $script:PTWErrorCount -eq $errorsBefore) { $done.Add($name) }
+    }
+    if ($done.Count -gt 0) { Remove-PTWStateItem -StateName 'optional-features.json' -Keys $done.ToArray() }
 }
 #endregion
 

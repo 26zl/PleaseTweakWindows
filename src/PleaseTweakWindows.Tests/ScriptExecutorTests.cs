@@ -460,4 +460,31 @@ public class ScriptExecutorTests
         ScriptExecutor.GetTimeout("nvidia-driver-install").Should().Be(TimeSpan.FromMinutes(45));
         ScriptExecutor.GetTimeout("telemetry-off").Should().Be(TimeSpan.FromMinutes(10));
     }
+
+    [Fact]
+    public void ActionKind_IsRevertForRevertScriptsAndRevertActions_AndApplyOtherwise()
+    {
+        ScriptExecutor.GetActionKind("revert-privacy.ps1", "anything").Should().Be("revert");
+        ScriptExecutor.GetActionKind("revert-privacy.ps1", null).Should().Be("revert");
+        ScriptExecutor.GetActionKind("create_restore_point.ps1", null).Should().BeNull();
+
+        var subTweaks = new TweakRegistry().GetTweaks().SelectMany(t => t.SubTweaks).ToList();
+        foreach (var revert in subTweaks.Select(s => s.RevertAction).Where(a => !string.IsNullOrWhiteSpace(a)))
+            ScriptExecutor.GetActionKind("privacy.ps1", revert).Should().Be("revert", revert);
+        foreach (var apply in subTweaks.Select(s => s.ApplyAction).Where(a => !string.IsNullOrWhiteSpace(a)))
+        {
+            if (subTweaks.Any(s => s.RevertAction == apply))
+                continue;
+            ScriptExecutor.GetActionKind("privacy.ps1", apply).Should().Be("apply", apply);
+        }
+    }
+
+    [Fact]
+    public void BuildPsi_PassesTheActionKindToTheScript()
+    {
+        ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\privacy.ps1", "telemetry-off")
+            .Environment["PTW_ACTION_KIND"].Should().Be("apply");
+        ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\revert-privacy.ps1", "x")
+            .Environment["PTW_ACTION_KIND"].Should().Be("revert");
+    }
 }
