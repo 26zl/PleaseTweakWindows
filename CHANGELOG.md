@@ -91,7 +91,7 @@ the CycloneDX SBOM of each version are published on the
   script says when a mitigation stays on or off.
 - Defender preferences changed by Apply are recorded and put back; the documented defaults are used only
   without a record. DNS servers are recorded per adapter (static or DHCP) and put back by "Restore previous
-  DNS".
+  DNS", which also keeps IPv6 servers the user set (the app only sets IPv4 servers, but the reset cleared both).
 - Restore Default for Credential Guard and Secure Launch removes the values when nothing was recorded,
   instead of writing 0, which would switch them off where Windows enables them by default. The
   PowerShell 2.0 feature is not re-enabled without a record.

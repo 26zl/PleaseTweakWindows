@@ -645,8 +645,14 @@ switch ($Action.ToLowerInvariant()) {
                     Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ServerAddresses @($saved.Servers) -ErrorAction Stop
                     Write-Output " [OK] DNS put back to your own servers ($(@($saved.Servers) -join ', ')) on: $($adapter.Name)"
                 } else {
+                    # The reset clears both address families, but the app only ever sets IPv4 servers.
+                    $ipv6Key = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$($adapter.InterfaceGuid)"
+                    $ipv6Servers = @([string](Get-ItemProperty -LiteralPath $ipv6Key -Name NameServer -ErrorAction SilentlyContinue).NameServer -split '[,\s]+' | Where-Object { $_ })
                     Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ResetServerAddresses -ErrorAction Stop
-                    Write-Output " [OK] DNS reset to automatic on: $($adapter.Name)"
+                    if ($ipv6Servers.Count -gt 0) {
+                        Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ServerAddresses $ipv6Servers -ErrorAction Stop
+                    }
+                    Write-Output " [OK] DNS reset to automatic on: $($adapter.Name)$(if ($ipv6Servers.Count -gt 0) { ' (your own IPv6 servers were kept)' })"
                 }
                 if ($saved) { $restoredDns.Add($dnsKey) }
             } catch {

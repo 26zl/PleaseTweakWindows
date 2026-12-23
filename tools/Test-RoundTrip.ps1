@@ -88,9 +88,14 @@ $UserScenarios = @{
         Note    = 'DEP switched off system-wide by the user'
     }
     'dns-cloudflare'               = @{
-        Setup   = { Set-StaticDnsToCurrent }
+        Setup   = { Set-StaticDnsServer }
         Cleanup = { Reset-DnsToDhcp }
         Note    = 'static DNS servers set by the user'
+    }
+    'dns-quad9'                    = @{
+        Setup   = { Set-StaticDnsServer -Servers '2620:fe::fe', '2620:fe::9' }
+        Cleanup = { Reset-DnsToDhcp }
+        Note    = 'static IPv6 DNS servers set by the user, IPv4 automatic'
     }
 }
 
@@ -599,11 +604,14 @@ function Restore-RegistryFromSnapshot {
 }
 
 # --- Starting points set by the user ---------------------------------------------------------------
-function Set-StaticDnsToCurrent {
+# Without -Servers the current servers become static, so name resolution keeps working.
+function Set-StaticDnsServer {
+    param([string[]]$Servers)
     $a = Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses.Count -gt 0 -and $_.InterfaceAlias -notmatch 'Loopback' } | Select-Object -First 1
     if (-not $a) { throw 'no adapter with DNS servers' }
     $script:DnsAlias = $a.InterfaceAlias
-    Set-DnsClientServerAddress -InterfaceIndex $a.InterfaceIndex -ServerAddresses @($a.ServerAddresses)
+    if (-not $Servers) { $Servers = @($a.ServerAddresses) }
+    Set-DnsClientServerAddress -InterfaceIndex $a.InterfaceIndex -ServerAddresses $Servers
 }
 
 function Reset-DnsToDhcp {
