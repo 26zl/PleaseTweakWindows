@@ -1294,16 +1294,17 @@ function Restore-PTWMitigationState {
 
     $saved = @{}
     foreach ($item in @(Get-PTWPreviousState -StateName 'exploit-mitigations.json')) { $saved[[string]$item.Key] = [string]$item.State }
-    $target = if ($Target -eq 'System') { @{ System = $true } } else { @{ Name = $Target } }
+    # Not $target: variable names ignore case, so that would overwrite the [string]$Target parameter.
+    $mitigationTarget = if ($Target -eq 'System') { @{ System = $true } } else { @{ Name = $Target } }
     $ok = $true
     $done = New-Object System.Collections.Generic.List[string]
     foreach ($m in $Mitigations) {
         $state = $saved["$Target|$m"]
         try {
             switch ($state) {
-                'ON' { Set-ProcessMitigation @target -Enable $m -ErrorAction Stop }
-                'OFF' { Set-ProcessMitigation @target -Disable $m -ErrorAction Stop }
-                default { Set-ProcessMitigation @target -Remove -Disable $m -ErrorAction Stop }
+                'ON' { Set-ProcessMitigation @mitigationTarget -Enable $m -ErrorAction Stop }
+                'OFF' { Set-ProcessMitigation @mitigationTarget -Disable $m -ErrorAction Stop }
+                default { Set-ProcessMitigation @mitigationTarget -Remove -Disable $m -ErrorAction Stop }
             }
             $done.Add("$Target|$m")
         } catch {

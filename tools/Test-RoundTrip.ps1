@@ -1,0 +1,701 @@
+#Requires -Version 5.1
+<#
+Runs each Apply / Restore Default pair on a real Windows machine and compares the machine with a
+snapshot taken before. Meant for a throwaway virtual machine (the GitHub-hosted windows-latest runner):
+it changes real settings and must never be run on a computer that is used for anything else.
+
+The scripts are started the way the app starts them (Windows PowerShell 5.1, the same arguments and
+environment, including PTW_ACTION_KIND). For every pair, from Windows defaults:
+  1. Apply, then check that something changed.
+  2. Apply again, then Restore Default, then compare with the snapshot.
+Then, where the registry is involved, from a value the user had set differently:
+  3. set the values the tweak touches to a third value, Apply, Restore, compare with that state.
+  4. upgrade: the tweak was applied by the released version (no record), Apply with the new code,
+     Restore: nothing may stay at the tweaked value.
+A setting the machine does not support is reported as SKIPPED, never as passed.
+#>
+[CmdletBinding()]
+param(
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
+    [string[]]$Group = @(),
+    [string[]]$Only = @(),
+    [switch]$List,
+    [int]$ScriptTimeoutSeconds = 240
+)
+
+$ErrorActionPreference = 'Continue'
+Set-StrictMode -Off
+
+# --- What is left out, and why -------------------------------------------------------------------
+$Excluded = @{
+    'bloatware-remove'                = 'removes the runner image''s Store apps (no way back offline)'
+    'bloatware-persist-on'            = 'needs the removal inventory of bloatware-remove'
+    'store-install'                   = 'installs from the Store (internet, no Restore)'
+    'capabilities-remove-legacy'      = 'removes Windows capabilities: slow and the source is not on the image'
+    'features-virtualization-enable'  = 'enables Hyper-V and WSL: needs a reboot and a long DISM run'
+    'reserved-storage-disable'        = 'DISM servicing operation, fails while the image is updating'
+    'cpp-install'                     = 'downloads and installs software'
+    'ddu-install'                     = 'downloads and runs a driver uninstaller'
+    'nvidia-settings-on'              = 'downloads a tool; no GPU'
+    'nvidia-driver-install'           = 'downloads a driver'
+    'amd-driver-install'              = 'downloads a driver'
+    'directx-install'                 = 'downloads and installs software'
+    'ooshutup-apply'                  = 'downloads a third-party tool'
+    'cleanup-run'                     = 'deletes files on the machine, has no Restore'
+    'recycle-bin-empty'               = 'has no Restore'
+    'autoruns-open'                   = 'downloads and starts a GUI tool'
+    'shortcuts-add'                   = 'has no Restore'
+    'startmenu-clean'                 = 'has no Restore'
+    'compliance-stig-v2r9-apply'      = 'hundreds of settings including logon rights: could lock the runner out'
+    'compliance-cis-l1-apply'         = 'hundreds of settings including logon rights: could lock the runner out'
+    'country-ip-block'                = 'downloads address lists and creates thousands of firewall rules that can cut the runner off'
+    'smart-optimize'                  = 'restarts the network adapter, which cuts the runner off'
+    'smart-optimize-aggressive'       = 'restarts the network adapter, which cuts the runner off'
+    'security-block-lolbins'          = 'firewall rules that block system binaries the runner may use'
+    'security-hvci-mandatory'         = 'has no Restore (documented)'
+}
+
+# Restore-only buttons and the applies they undo.
+$ExtraPairs = @(
+    @{ Apply = 'dns-cloudflare'; Revert = 'dns-reset'; Script = 'Privacy Security\privacy.ps1' }
+    @{ Apply = 'dns-google'; Revert = 'dns-reset'; Script = 'Privacy Security\privacy.ps1' }
+    @{ Apply = 'dns-quad9'; Revert = 'dns-reset'; Script = 'Privacy Security\privacy.ps1' }
+    @{ Apply = 'services-disable'; Revert = 'services-restore'; Script = 'Debloat\debloat.ps1' }
+    @{ Apply = 'wu-security-only'; Revert = 'wu-default'; Script = 'Windows Update\windows-update.ps1' }
+    @{ Apply = 'wu-pause-updates'; Revert = 'wu-default'; Script = 'Windows Update\windows-update.ps1' }
+    @{ Apply = 'wu-disable'; Revert = 'wu-default'; Script = 'Windows Update\windows-update.ps1' }
+    @{ Apply = 'wu-secure'; Revert = 'wu-default'; Script = 'Windows Update\windows-update.ps1' }
+)
+
+# Actions that touch optional features or other slow-to-read settings.
+$SlowDomainPattern = 'smb|ps2|virtualization'
+
+# Registry values written outside the registry values the generic variants can inject.
+$UserScenarios = @{
+    'security-defender-pua-enable' = @{
+        Setup   = { Set-MpPreference -PUAProtection 2 -ErrorAction Stop }
+        Cleanup = { Set-MpPreference -PUAProtection $script:Baseline.PUAProtection -ErrorAction SilentlyContinue }
+        Note    = 'PUA protection set to audit mode by the user'
+    }
+    'security-dep-enable'          = @{
+        Setup   = { Set-ProcessMitigation -System -Disable DEP -ErrorAction Stop }
+        Cleanup = { Set-ProcessMitigation -System -Remove -Disable DEP -ErrorAction SilentlyContinue }
+        Note    = 'DEP switched off system-wide by the user'
+    }
+    'dns-cloudflare'               = @{
+        Setup   = { Set-StaticDnsToCurrent }
+        Cleanup = { Reset-DnsToDhcp }
+        Note    = 'static DNS servers set by the user'
+    }
+}
+
+# --- Helpers ---------------------------------------------------------------------------------------
+$script:Results = New-Object System.Collections.Generic.List[object]
+function Add-Result {
+    param([string]$Case, [string]$Variant, [ValidateSet('PASS', 'FAIL', 'SKIP')][string]$Status, [string]$Detail = '')
+    $script:Results.Add([pscustomobject]@{ Case = $Case; Variant = $Variant; Status = $Status; Detail = $Detail })
+    $color = switch ($Status) { 'PASS' { 'Green' } 'FAIL' { 'Red' } default { 'Yellow' } }
+    Write-Host ("[{0}] {1} / {2} {3}" -f $Status, $Case, $Variant, $Detail) -ForegroundColor $color
+}
+
+$stage = Join-Path $env:ProgramData 'PleaseTweakWindows-roundtrip'
+$scriptsDir = Join-Path $stage 'scripts'
+$stateDir = Join-Path $stage 'state'
+$logDir = Join-Path $stage 'logs'
+$psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+# --- Case list from the app's own catalog ----------------------------------------------------------
+function Get-Cases {
+    $cases = New-Object System.Collections.Generic.List[object]
+    $catalog = Join-Path $RepoRoot 'src\PleaseTweakWindows\Services\Categories'
+    foreach ($file in Get-ChildItem -LiteralPath $catalog -Filter '*Category.cs') {
+        $text = [IO.File]::ReadAllText($file.FullName)
+        $scripts = @([regex]::Matches($text, '\$"([^"]+\.ps1)"') | ForEach-Object { $_.Groups[1].Value.Replace('{S}', '\') })
+        if ($scripts.Count -eq 0) { continue }
+        $applyScript = $scripts[0]
+        $revertScript = if ($scripts.Count -gt 1) { $scripts[1] } else { $scripts[0] }
+        $rx = 'new SubTweak\(\s*"(?:[^"\\]|\\.)*",\s*SubTweakType\.Toggle,\s*"([^"]+)",\s*"([^"]+)"'
+        foreach ($m in [regex]::Matches($text, $rx)) {
+            $cases.Add([pscustomobject]@{
+                    Apply = $m.Groups[1].Value; Revert = $m.Groups[2].Value
+                    ApplyScript = $applyScript; RevertScript = $revertScript
+                    Group = (Split-Path $applyScript -Parent)
+                })
+        }
+    }
+    foreach ($e in $ExtraPairs) {
+        $cases.Add([pscustomobject]@{
+                Apply = $e.Apply; Revert = $e.Revert; ApplyScript = $e.Script; RevertScript = $e.Script
+                Group = (Split-Path $e.Script -Parent)
+            })
+    }
+    return $cases
+}
+
+# --- Starting a script the way the app does --------------------------------------------------------
+function Invoke-Ptw {
+    param([string]$Script, [string]$Action, [string]$Kind)
+
+    $path = Join-Path $scriptsDir $Script
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $psExe
+    $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Action "{1}"' -f $path, $Action
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.WorkingDirectory = $scriptsDir
+    $runtime = Join-Path $scriptsDir '.runtime'
+    $win = $env:SystemRoot
+    $sys = Join-Path $win 'System32'
+    $vars = $psi.EnvironmentVariables
+    $vars['PTW_EMBEDDED'] = '1'
+    if ($Kind) { $vars['PTW_ACTION_KIND'] = $Kind } else { [void]$vars.Remove('PTW_ACTION_KIND') }
+    $vars['PTW_LOG_DIR'] = $logDir
+    $vars['PTW_SCRIPTS_DIR'] = $scriptsDir
+    $vars['PTW_STATE_DIR'] = $stateDir
+    $vars['PTW_RUNTIME_DIR'] = $runtime
+    $vars['TEMP'] = $runtime
+    $vars['TMP'] = $runtime
+    $vars['SystemRoot'] = $win
+    $vars['windir'] = $win
+    $vars['ComSpec'] = Join-Path $sys 'cmd.exe'
+    $vars['PATH'] = (@($sys, $win, (Join-Path $sys 'Wbem'), (Join-Path $sys 'WindowsPowerShell\v1.0')) -join ';')
+
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $p = [Diagnostics.Process]::Start($psi)
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $timedOut = $false
+    if (-not $p.WaitForExit($ScriptTimeoutSeconds * 1000)) {
+        $timedOut = $true
+        & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
+        [void]$p.WaitForExit(10000)
+    }
+    $out = ($outTask.Result + $errTask.Result)
+    $code = if ($timedOut) { -1 } else { $p.ExitCode }
+    $p.Dispose()
+    return [pscustomobject]@{ Exit = $code; Output = $out; Seconds = [int]$sw.Elapsed.TotalSeconds; TimedOut = $timedOut }
+}
+
+function Reset-State {
+    if (Test-Path -LiteralPath $stateDir) { Get-ChildItem -LiteralPath $stateDir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Initialize-Stage {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    New-Item -ItemType Directory -Path $scriptsDir, $stateDir, $logDir, (Join-Path $scriptsDir '.runtime') -Force | Out-Null
+    Copy-Item -Path (Join-Path $RepoRoot 'scripts\*') -Destination $scriptsDir -Recurse -Force
+    & icacls.exe $stateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+}
+
+# --- Snapshots -------------------------------------------------------------------------------------
+$script:Hives = @{ HKLM = [Microsoft.Win32.Registry]::LocalMachine; HKCU = [Microsoft.Win32.Registry]::CurrentUser }
+
+function Format-RegValue {
+    param($Key, [string]$Name)
+    $kind = $Key.GetValueKind($Name)
+    $raw = $Key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    switch ($kind) {
+        'Binary' { $data = [BitConverter]::ToString([byte[]]$raw) }
+        'MultiString' { $data = (@($raw) -join '|') }
+        'DWord' { $data = [string]([uint32]([int64]$raw -band 0xFFFFFFFFL)) }
+        default { $data = [string]$raw }
+    }
+    return "${kind}:$data"
+}
+
+function Add-RegKey {
+    param([hashtable]$Snap, [string]$Hive, [string]$Sub, [int]$Depth, [string[]]$OnlyValues, [ref]$Budget)
+    $key = $null
+    try { $key = $script:Hives[$Hive].OpenSubKey($Sub) } catch { return }
+    if (-not $key) { return }
+    try {
+        $Snap["$Hive\$Sub|<key>"] = 'present'
+        foreach ($name in $key.GetValueNames()) {
+            if ($OnlyValues -and ($OnlyValues -notcontains $name)) { continue }
+            try { $Snap["$Hive\$Sub|$name"] = Format-RegValue -Key $key -Name $name } catch { Write-Verbose "skip $Sub $name" }
+        }
+        if ($Depth -gt 0 -and -not $OnlyValues) {
+            foreach ($child in $key.GetSubKeyNames()) {
+                $Budget.Value--
+                if ($Budget.Value -le 0) { return }
+                Add-RegKey -Snap $Snap -Hive $Hive -Sub "$Sub\$child" -Depth ($Depth - 1) -OnlyValues $null -Budget $Budget
+            }
+        }
+    } finally { $key.Close() }
+}
+
+function Get-RegistryRoots {
+    $roots = @{}
+    $fixed = @(
+        @('HKLM', 'SOFTWARE\Policies', 8), @('HKCU', 'Software\Policies', 8), @('HKLM', 'SOFTWARE\WOW6432Node\Policies', 8),
+        @('HKLM', 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies', 8), @('HKCU', 'Software\Microsoft\Windows\CurrentVersion\Policies', 8),
+        @('HKLM', 'SYSTEM\CurrentControlSet\Control\Lsa', 4), @('HKLM', 'SYSTEM\CurrentControlSet\Control\DeviceGuard', 6),
+        @('HKLM', 'SYSTEM\CurrentControlSet\Control\CI', 4), @('HKLM', 'SYSTEM\CurrentControlSet\Control\SecurityProviders', 4),
+        @('HKLM', 'SYSTEM\CurrentControlSet\Control\Session Manager\kernel', 1), @('HKLM', 'SYSTEM\CurrentControlSet\Control\Session Manager', 0),
+        @('HKLM', 'SYSTEM\CurrentControlSet\Control\Power', 1), @('HKLM', 'SYSTEM\CurrentControlSet\Control\FileSystem', 0),
+        @('HKLM', 'SYSTEM\CurrentControlSet\Control\Terminal Server', 1),
+        @('HKLM', 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 2),
+        @('HKLM', 'SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy', 3),
+        @('HKLM', 'SYSTEM\CurrentControlSet\Control\Class', 3), @('HKLM', 'SYSTEM\CurrentControlSet\Enum\PCI', 6)
+    )
+    foreach ($f in $fixed) { $roots["$($f[0])|$($f[1])"] = [pscustomobject]@{ Hive = $f[0]; Sub = $f[1]; Depth = $f[2] } }
+
+    $scriptFiles = Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'scripts') -Recurse -File -Include *.ps1
+    foreach ($file in $scriptFiles) {
+        $text = [IO.File]::ReadAllText($file.FullName)
+        foreach ($m in [regex]::Matches($text, '(HKLM|HKCU):\\([^''"\r\n`,;)]+)')) {
+            $hive = $m.Groups[1].Value
+            $sub = $m.Groups[2].Value
+            $dollar = $sub.IndexOf('$')
+            $depth = 0
+            if ($dollar -ge 0) { $sub = $sub.Substring(0, $dollar); $depth = 3 }
+            $sub = $sub.TrimEnd('\')
+            if (-not $sub) { continue }
+            $segments = $sub.Split('\').Count
+            if ($segments -le 3 -and $depth -gt 0) { $depth = 0 }
+            $k = "$hive|$sub"
+            if (-not $roots.ContainsKey($k)) { $roots[$k] = [pscustomobject]@{ Hive = $hive; Sub = $sub; Depth = $depth } }
+        }
+    }
+    foreach ($reg in Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'scripts') -Recurse -File -Include *.reg) {
+        $lines = $null
+        try { $lines = [IO.File]::ReadAllLines($reg.FullName, [Text.Encoding]::Unicode) } catch { continue }
+        if ($lines.Count -gt 0 -and $lines[0] -notmatch 'Windows Registry Editor') { $lines = [IO.File]::ReadAllLines($reg.FullName) }
+        foreach ($line in $lines) {
+            if ($line -match '^\[-?HKEY_(LOCAL_MACHINE|CURRENT_USER)\\(.+)\]$') {
+                $hive = if ($Matches[1] -eq 'LOCAL_MACHINE') { 'HKLM' } else { 'HKCU' }
+                $sub = $Matches[2]
+                $k = "$hive|$sub"
+                if (-not $roots.ContainsKey($k)) { $roots[$k] = [pscustomobject]@{ Hive = $hive; Sub = $sub; Depth = 1 } }
+            }
+        }
+    }
+    return @($roots.Values)
+}
+
+function Get-RegistrySnapshot {
+    param([hashtable]$Snap)
+    $budget = [ref]200000
+    foreach ($r in $script:RegRoots) { Add-RegKey -Snap $Snap -Hive $r.Hive -Sub $r.Sub -Depth $r.Depth -OnlyValues $null -Budget $budget }
+    $services = $script:Hives['HKLM'].OpenSubKey('SYSTEM\CurrentControlSet\Services')
+    foreach ($svc in $services.GetSubKeyNames()) {
+        Add-RegKey -Snap $Snap -Hive 'HKLM' -Sub "SYSTEM\CurrentControlSet\Services\$svc" -Depth 0 -OnlyValues @('Start', 'DelayedAutostart', 'DependOnService') -Budget $budget
+    }
+    $services.Close()
+    foreach ($tcp in 'Tcpip', 'Tcpip6') {
+        $ifaces = $script:Hives['HKLM'].OpenSubKey("SYSTEM\CurrentControlSet\Services\$tcp\Parameters\Interfaces")
+        if (-not $ifaces) { continue }
+        foreach ($i in $ifaces.GetSubKeyNames()) {
+            Add-RegKey -Snap $Snap -Hive 'HKLM' -Sub "SYSTEM\CurrentControlSet\Services\$tcp\Parameters\Interfaces\$i" -Depth 0 -OnlyValues @('NameServer', 'EnableDHCP') -Budget $budget
+        }
+        $ifaces.Close()
+    }
+}
+
+function Get-Flat {
+    param($Object, [string]$Prefix, [hashtable]$Out, [int]$Depth = 0)
+    if ($null -eq $Object -or $Depth -gt 3) { return }
+    foreach ($p in $Object.PSObject.Properties) {
+        if ($p.Name -match 'Cim|PSComputerName|Time|Date|Version|Signature|Last|Computer|Id$') { continue }
+        $v = $p.Value
+        if ($null -eq $v) { continue }
+        if ($v -is [string] -or $v -is [ValueType] -or $v -is [Enum]) { $Out["$Prefix.$($p.Name)"] = [string]$v }
+        elseif ($v -is [array] -and ($v.Count -eq 0 -or $v[0] -is [string] -or $v[0] -is [ValueType])) { $Out["$Prefix.$($p.Name)"] = (@($v) -join ',') }
+        elseif ($v -isnot [array]) { Get-Flat -Object $v -Prefix "$Prefix.$($p.Name)" -Out $Out -Depth ($Depth + 1) }
+    }
+}
+
+function Get-FullSnapshot {
+    param([switch]$Slow)
+    $snap = @{}
+    Get-RegistrySnapshot -Snap $snap
+
+    try {
+        $mp = Get-MpPreference -ErrorAction Stop
+        $flat = @{}
+        Get-Flat -Object $mp -Prefix 'defender' -Out $flat
+        foreach ($k in $flat.Keys) { $snap["mp|$k"] = $flat[$k] }
+    } catch { $snap['mp|unavailable'] = 'x' }
+
+    try {
+        $pm = Get-ProcessMitigation -System -ErrorAction Stop
+        $flat = @{}
+        Get-Flat -Object $pm -Prefix 'system' -Out $flat
+        foreach ($k in $flat.Keys) { $snap["mitigation|$k"] = $flat[$k] }
+    } catch { $snap['mitigation|unavailable'] = 'x' }
+
+    try {
+        $csv = & auditpol.exe /get /category:* /r 2>$null | ConvertFrom-Csv
+        foreach ($r in $csv) { if ($r.'Subcategory GUID') { $snap["audit|$($r.'Subcategory GUID')"] = [string]$r.'Inclusion Setting' } }
+    } catch { $snap['audit|unavailable'] = 'x' }
+
+    $inf = Join-Path ([IO.Path]::GetTempPath()) ("snap-{0}.inf" -f [Guid]::NewGuid().ToString('N'))
+    try {
+        & secedit.exe /export /cfg $inf /areas SECURITYPOLICY 2>&1 | Out-Null
+        if (Test-Path -LiteralPath $inf) {
+            $section = ''
+            foreach ($line in [IO.File]::ReadAllLines($inf)) {
+                if ($line -match '^\[(.+)\]$') { $section = $Matches[1]; continue }
+                if ($line -match '^\s*([^=]+?)\s*=\s*(.*)$' -and $Matches[1] -notmatch 'Revision|signature') { $snap["secedit|$section|$($Matches[1])"] = $Matches[2] }
+            }
+        }
+    } finally { Remove-Item -LiteralPath $inf -Force -ErrorAction SilentlyContinue }
+
+    try {
+        foreach ($a in Get-DnsClientServerAddress -ErrorAction Stop) { $snap["dns|$($a.InterfaceAlias)|$($a.AddressFamily)"] = (@($a.ServerAddresses) -join ',') }
+    } catch { $snap['dns|unavailable'] = 'x' }
+
+    $power = & powercfg.exe /q SCHEME_CURRENT 2>$null
+    $sub = ''
+    $setting = ''
+    foreach ($line in $power) {
+        if ($line -match 'Subgroup GUID:\s*(\S+)') { $sub = $Matches[1] }
+        elseif ($line -match 'Power Setting GUID:\s*(\S+)') { $setting = $Matches[1] }
+        elseif ($line -match 'Current (AC|DC) Power Setting Index:\s*(\S+)') { $snap["power|$sub|$setting|$($Matches[1])"] = $Matches[2] }
+    }
+    $snap['power|scheme'] = [string](& powercfg.exe /getactivescheme 2>$null)
+    $snap['power|hibernate-available'] = [string](& powercfg.exe /a 2>$null | Select-String -SimpleMatch 'Hibernate' | Select-Object -First 1)
+
+    try {
+        foreach ($t in Get-ScheduledTask -ErrorAction Stop) { $snap["task|$($t.TaskPath)$($t.TaskName)"] = [string]$t.State }
+    } catch { $snap['task|unavailable'] = 'x' }
+
+    try {
+        foreach ($b in Get-NetAdapterBinding -ErrorAction Stop) { $snap["binding|$($b.Name)|$($b.ComponentID)"] = [string]$b.Enabled }
+        foreach ($c in Get-NetConnectionProfile -ErrorAction Stop) { $snap["netcategory|$($c.InterfaceAlias)"] = [string]$c.NetworkCategory }
+    } catch { $snap['binding|unavailable'] = 'x' }
+
+    try {
+        $s = Get-SmbServerConfiguration -ErrorAction Stop
+        foreach ($n in 'RequireSecuritySignature', 'EnableSecuritySignature', 'EncryptData', 'RejectUnencryptedAccess', 'EnableSMB1Protocol') { $snap["smbserver|$n"] = [string]$s.$n }
+        $c = Get-SmbClientConfiguration -ErrorAction Stop
+        foreach ($n in 'RequireSecuritySignature', 'EnableSecuritySignature', 'EnableInsecureGuestLogons') { $snap["smbclient|$n"] = [string]$c.$n }
+    } catch { $snap['smb|unavailable'] = 'x' }
+
+    $bcd = & bcdedit.exe /enum '{current}' 2>$null
+    foreach ($line in $bcd) { if ($line -match '^(\w+)\s{2,}(.+)$') { $snap["bcd|$($Matches[1])"] = $Matches[2].Trim() } }
+
+    if ($Slow) {
+        try {
+            foreach ($f in Get-WindowsOptionalFeature -Online -ErrorAction Stop) { $snap["feature|$($f.FeatureName)"] = [string]$f.State }
+        } catch { $snap['feature|unavailable'] = 'x' }
+    }
+    return $snap
+}
+
+function Get-Noise {
+    param([hashtable]$A, [hashtable]$B)
+    $noise = @{}
+    foreach ($k in (@($A.Keys) + @($B.Keys))) { if ($A[$k] -ne $B[$k]) { $noise[$k] = $true } }
+    return $noise
+}
+
+function Compare-Snapshot {
+    param([hashtable]$Before, [hashtable]$After, [string]$Prefix = '')
+    $diff = New-Object System.Collections.Generic.List[string]
+    $keys = @($Before.Keys) + @($After.Keys) | Sort-Object -Unique
+    foreach ($k in $keys) {
+        if ($script:Noise.ContainsKey($k)) { continue }
+        if ($Prefix -and -not $k.StartsWith($Prefix)) { continue }
+        $b = $Before[$k]
+        $a = $After[$k]
+        if ($null -eq $b -and $null -ne $a) { $diff.Add("+ $k = $a") }
+        elseif ($null -ne $b -and $null -eq $a) { $diff.Add("- $k (was $b)") }
+        elseif ($b -ne $a) { $diff.Add("~ $k : $b -> $a") }
+    }
+    return , $diff
+}
+
+function Show-Diff {
+    param($Diff, [string]$Title)
+    Write-Host "    $Title ($($Diff.Count) differences)"
+    foreach ($d in ($Diff | Select-Object -First 40)) { Write-Host "      $d" }
+    if ($Diff.Count -gt 40) { Write-Host "      ... $($Diff.Count - 40) more" }
+}
+
+# --- Putting registry state back (the harness's own cleanup, independent of the scripts) ------------
+function ConvertTo-RegData {
+    param([string]$Text)
+    $kind, $data = $Text.Split(':', 2)
+    switch ($kind) {
+        'DWord' { return @($kind, [int]([uint32]$data -band 0xFFFFFFFFL -as [uint32] | ForEach-Object { [BitConverter]::ToInt32([BitConverter]::GetBytes([uint32]$_), 0) })) }
+        'QWord' { return @($kind, [int64]$data) }
+        'MultiString' { return @($kind, [string[]]($data -split '\|')) }
+        'Binary' { return @($kind, [byte[]]@($data -split '-' | Where-Object { $_ } | ForEach-Object { [Convert]::ToByte($_, 16) })) }
+        default { return @($kind, $data) }
+    }
+}
+
+function Set-RawRegistry {
+    param([string]$SnapKey, [string]$Text)
+    $pathPart, $name = $SnapKey.Split('|', 2)
+    $hive, $sub = $pathPart.Split('\', 2)
+    $root = $script:Hives[$hive]
+    $key = $root.CreateSubKey($sub)
+    try {
+        $kind, $data = ConvertTo-RegData -Text $Text
+        $key.SetValue($name, $data, [Microsoft.Win32.RegistryValueKind]$kind)
+    } finally { $key.Close() }
+}
+
+function Remove-RawRegistry {
+    param([string]$SnapKey)
+    $pathPart, $name = $SnapKey.Split('|', 2)
+    $hive, $sub = $pathPart.Split('\', 2)
+    $root = $script:Hives[$hive]
+    if ($name -eq '<key>') {
+        try { $root.DeleteSubKeyTree($sub, $false) } catch { Write-Verbose "key $sub" }
+        return
+    }
+    $key = $root.OpenSubKey($sub, $true)
+    if ($key) { try { $key.DeleteValue($name, $false) } finally { $key.Close() } }
+}
+
+# Brings the registry values in $Target back after a failed case, so one failure does not hide the next.
+function Restore-RegistryFromSnapshot {
+    param([hashtable]$Target)
+    $now = @{}
+    Get-RegistrySnapshot -Snap $now
+    $fixed = 0
+    foreach ($k in @($now.Keys)) {
+        if ($script:Noise.ContainsKey($k) -or $k -notmatch '^HK(LM|CU)\\') { continue }
+        if (-not $Target.ContainsKey($k) -and -not $k.EndsWith('|<key>')) { Remove-RawRegistry -SnapKey $k; $fixed++ }
+    }
+    foreach ($k in @($Target.Keys)) {
+        if ($script:Noise.ContainsKey($k) -or $k -notmatch '^HK(LM|CU)\\' -or $k.EndsWith('|<key>')) { continue }
+        if ($now[$k] -ne $Target[$k]) { Set-RawRegistry -SnapKey $k -Text $Target[$k]; $fixed++ }
+    }
+    foreach ($k in @($now.Keys | Where-Object { $_.EndsWith('|<key>') })) {
+        if (-not $Target.ContainsKey($k) -and -not $script:Noise.ContainsKey($k)) { Remove-RawRegistry -SnapKey $k }
+    }
+    return $fixed
+}
+
+# --- Starting points set by the user ---------------------------------------------------------------
+function Set-StaticDnsToCurrent {
+    $a = Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses.Count -gt 0 -and $_.InterfaceAlias -notmatch 'Loopback' } | Select-Object -First 1
+    if (-not $a) { throw 'no adapter with DNS servers' }
+    $script:DnsAlias = $a.InterfaceAlias
+    Set-DnsClientServerAddress -InterfaceIndex $a.InterfaceIndex -ServerAddresses @($a.ServerAddresses)
+}
+
+function Reset-DnsToDhcp {
+    if ($script:DnsAlias) { Set-DnsClientServerAddress -InterfaceAlias $script:DnsAlias -ResetServerAddresses -ErrorAction SilentlyContinue }
+}
+
+# Values Apply changed, as the user's own different setting: a third value for numbers and text.
+function Set-UserRegistryValues {
+    param([hashtable]$Base, [hashtable]$Tweaked)
+    $injected = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $Tweaked.Keys) {
+        if ($k.EndsWith('|<key>') -or $script:Noise.ContainsKey($k)) { continue }
+        if ($Base[$k] -eq $Tweaked[$k]) { continue }
+        $isService = $k -match '^HKLM\\SYSTEM\\CurrentControlSet\\Services\\[^\\]+\|Start$'
+        $allowed = $k -match '^HKCU\\' -or $k -match '^HKLM\\SOFTWARE\\' -and $k -notmatch '^HKLM\\SOFTWARE\\Microsoft\\Windows NT\\'
+        if (-not ($allowed -or $isService)) { continue }
+        $tweakedText = $Tweaked[$k]
+        $kind = if ($tweakedText) { $tweakedText.Split(':', 2)[0] } else { $Base[$k].Split(':', 2)[0] }
+        $user = $null
+        if ($kind -eq 'DWord') {
+            $values = @($Base[$k], $Tweaked[$k]) | Where-Object { $_ } | ForEach-Object { [int64]($_.Split(':', 2)[1]) }
+            $candidates = if ($isService) { @(3, 2, 4) } else { @(7, 8, 9, 10) }
+            $pick = $candidates | Where-Object { $values -notcontains $_ } | Select-Object -First 1
+            if ($null -ne $pick) { $user = "DWord:$pick" }
+        } elseif ($kind -eq 'String') {
+            $user = 'String:ptw-user-value'
+        }
+        if (-not $user) { continue }
+        $baseKind = if ($Base[$k]) { $Base[$k].Split(':', 2)[0] } else { $kind }
+        if ($baseKind -ne $kind) { continue }
+        Set-RawRegistry -SnapKey $k -Text $user
+        $injected.Add($k)
+    }
+    return $injected
+}
+
+# --- The tests -------------------------------------------------------------------------------------
+function Test-Case {
+    param($Case)
+
+    $name = "$($Case.Apply) <-> $($Case.Revert)"
+    $applyKind = 'apply'
+    $slow = [bool]($Case.Apply -match $SlowDomainPattern -or $Case.Revert -match $SlowDomainPattern)
+    Write-Host "::group::$name"
+    try {
+        Reset-State
+        $s0 = Get-FullSnapshot -Slow:$slow
+        $script:Baseline = Get-MpPreference -ErrorAction SilentlyContinue
+
+        $r1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
+        $s1 = Get-FullSnapshot -Slow:$slow
+        if ($r1.Exit -ne 0) {
+            Add-Result $name 'apply' 'FAIL' "exit code $($r1.Exit)$(if ($r1.TimedOut) { ' (timed out)' })"
+            Write-Host ($r1.Output -split "`r?`n" | Select-Object -Last 25 | Out-String)
+            Restore-AfterFailure -Case $Case -Baseline $s0
+            return
+        }
+        $changed = Compare-Snapshot -Before $s0 -After $s1
+        if ($changed.Count -eq 0) {
+            Add-Result $name 'round trip' 'SKIP' 'Apply changed nothing this snapshot can see (setting unsupported on this image, or outside the snapshot)'
+            Restore-AfterFailure -Case $Case -Baseline $s0
+            return
+        }
+        Write-Host "    Apply changed $($changed.Count) settings"
+
+        $r2 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
+        $s1b = Get-FullSnapshot -Slow:$slow
+        $again = Compare-Snapshot -Before $s1 -After $s1b
+        if ($r2.Exit -ne 0) {
+            Add-Result $name 'apply twice' 'FAIL' "second Apply exit code $($r2.Exit)"
+            Write-Host ($r2.Output -split "`r?`n" | Select-Object -Last 15 | Out-String)
+        } elseif ($again.Count -gt 0) {
+            Add-Result $name 'apply twice' 'FAIL' 'second Apply changed the state again'
+            Show-Diff $again 'second Apply'
+        } else {
+            Add-Result $name 'apply twice' 'PASS'
+        }
+
+        $r3 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
+        $s2 = Get-FullSnapshot -Slow:$slow
+        $left = Compare-Snapshot -Before $s0 -After $s2
+        if ($r3.Exit -ne 0) {
+            Add-Result $name 'restore' 'FAIL' "Restore exit code $($r3.Exit)"
+            Write-Host ($r3.Output -split "`r?`n" | Select-Object -Last 15 | Out-String)
+            Show-Diff $left 'after Restore, compared with before Apply'
+        } elseif ($left.Count -gt 0) {
+            Add-Result $name 'restore' 'FAIL' "$($left.Count) settings differ from before Apply"
+            Show-Diff $left 'after Restore, compared with before Apply'
+        } else {
+            Add-Result $name 'restore' 'PASS'
+        }
+        if ($left.Count -gt 0) { Restore-AfterFailure -Case $Case -Baseline $s0 }
+
+        # User had set it differently.
+        Reset-State
+        $scenario = $UserScenarios[$Case.Apply]
+        $injected = @()
+        $userNote = ''
+        try {
+            if ($scenario) {
+                & $scenario.Setup
+                $userNote = $scenario.Note
+            }
+            $injected = @(Set-UserRegistryValues -Base $s0 -Tweaked $s1)
+            if ($injected.Count -gt 0) { $userNote = ($userNote + " + $($injected.Count) registry values set to a third value").Trim(' +') }
+        } catch {
+            Add-Result $name 'user value' 'SKIP' "could not set up the starting point: $($_.Exception.Message)"
+            $scenario = $null
+            $injected = @()
+        }
+        if ($scenario -or $injected.Count -gt 0) {
+            $u0 = Get-FullSnapshot -Slow:$slow
+            $ra = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
+            $rr = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
+            $u2 = Get-FullSnapshot -Slow:$slow
+            $uleft = Compare-Snapshot -Before $u0 -After $u2
+            if ($ra.Exit -ne 0 -or $rr.Exit -ne 0) {
+                Add-Result $name 'user value' 'FAIL' "exit codes apply=$($ra.Exit) restore=$($rr.Exit)"
+                Write-Host ((($ra.Output + $rr.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
+            } elseif ($uleft.Count -gt 0) {
+                Add-Result $name 'user value' 'FAIL' "$($uleft.Count) settings differ from the user's own values ($userNote)"
+                Show-Diff $uleft "after Restore, compared with the user's starting point"
+            } else {
+                Add-Result $name 'user value' 'PASS' $userNote
+            }
+            if ($scenario) { try { & $scenario.Cleanup } catch { Write-Host "    cleanup: $($_.Exception.Message)" } }
+            Restore-AfterFailure -Case $Case -Baseline $s0
+        } else {
+            Add-Result $name 'user value' 'SKIP' 'no registry value of this tweak can be set to another value safely, and no special starting point'
+        }
+
+        # Upgrade: tweaked by the released version, which wrote no record.
+        Reset-State
+        $ru = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind ''
+        $t1 = Get-FullSnapshot -Slow:$slow
+        Reset-State
+        $ru2 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind
+        $rrr = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert'
+        $t2 = Get-FullSnapshot -Slow:$slow
+        $tweakedByOld = Compare-Snapshot -Before $s0 -After $t1
+        $stuck = New-Object System.Collections.Generic.List[string]
+        foreach ($d in $tweakedByOld) {
+            $k = ($d -replace '^[+~-] ', '') -replace '( = | \(was | : ).*$', ''
+            if ($script:Noise.ContainsKey($k)) { continue }
+            if ($t2[$k] -eq $t1[$k]) { $stuck.Add("$k stays at $($t1[$k])") }
+        }
+        if ($ru.Exit -ne 0 -or $ru2.Exit -ne 0 -or $rrr.Exit -ne 0) {
+            Add-Result $name 'upgrade' 'FAIL' "exit codes old-apply=$($ru.Exit) apply=$($ru2.Exit) restore=$($rrr.Exit)"
+            Write-Host ((($ru2.Output + $rrr.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
+        } elseif ($stuck.Count -gt 0) {
+            Add-Result $name 'upgrade' 'FAIL' "$($stuck.Count) settings are still at the tweaked value after Restore"
+            $stuck | Select-Object -First 30 | ForEach-Object { Write-Host "      $_" }
+        } else {
+            Add-Result $name 'upgrade' 'PASS'
+        }
+        Restore-AfterFailure -Case $Case -Baseline $s0
+    } catch {
+        Add-Result $name 'harness' 'FAIL' $_.Exception.Message
+        Write-Host $_.ScriptStackTrace
+    } finally {
+        Write-Host '::endgroup::'
+    }
+}
+
+# Puts the machine back to the snapshot between tests, so a failure does not spill into the next test.
+function Restore-AfterFailure {
+    param($Case, [hashtable]$Baseline)
+    Reset-State
+    try { [void](Restore-RegistryFromSnapshot -Target $Baseline) } catch { Write-Host "    cleanup failed: $($_.Exception.Message)" }
+}
+
+# --- Main ------------------------------------------------------------------------------------------
+$cases = @(Get-Cases)
+$selected = New-Object System.Collections.Generic.List[object]
+foreach ($c in $cases) {
+    if ($Group.Count -gt 0 -and $Group -notcontains $c.Group) { continue }
+    if ($Only.Count -gt 0 -and $Only -notcontains $c.Apply) { continue }
+    $selected.Add($c)
+}
+Write-Host "Round trip: $($selected.Count) of $($cases.Count) action pairs selected."
+if ($List) { $selected | ForEach-Object { '{0}  {1} <-> {2}' -f $_.Group, $_.Apply, $_.Revert }; return }
+
+$os = Get-CimInstance Win32_OperatingSystem
+Write-Host "OS: $($os.Caption) $($os.Version); PowerShell $($PSVersionTable.PSVersion)"
+Initialize-Stage
+$script:RegRoots = Get-RegistryRoots
+Write-Host "Snapshot roots: $($script:RegRoots.Count) registry roots"
+
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$b1 = Get-FullSnapshot
+Start-Sleep -Seconds 3
+$b2 = Get-FullSnapshot
+$script:Noise = Get-Noise -A $b1 -B $b2
+Write-Host ("Baseline snapshot: {0} entries, {1} noisy entries ignored, {2}s for two snapshots" -f $b1.Count, $script:Noise.Count, [int]$sw.Elapsed.TotalSeconds)
+foreach ($d in @('mp|unavailable', 'mitigation|unavailable', 'audit|unavailable', 'dns|unavailable', 'task|unavailable', 'binding|unavailable', 'smb|unavailable')) {
+    if ($b1.ContainsKey($d)) { Write-Host "NOTE: $($d.Split('|')[0]) cannot be read on this machine, so it is not compared" }
+}
+
+foreach ($c in $selected) {
+    $reason = $null
+    if ($Excluded.ContainsKey($c.Apply)) { $reason = $Excluded[$c.Apply] }
+    elseif ($Excluded.ContainsKey($c.Revert)) { $reason = $Excluded[$c.Revert] }
+    if ($reason) { Add-Result "$($c.Apply) <-> $($c.Revert)" 'all' 'SKIP' "left out: $reason"; continue }
+    if ($sw.Elapsed.TotalMinutes -gt 17) { Add-Result "$($c.Apply) <-> $($c.Revert)" 'all' 'SKIP' 'left out: time budget used up'; continue }
+    Test-Case -Case $c
+}
+
+$pass = @($script:Results | Where-Object Status -EQ 'PASS').Count
+$fail = @($script:Results | Where-Object Status -EQ 'FAIL').Count
+$skip = @($script:Results | Where-Object Status -EQ 'SKIP').Count
+Write-Host ''
+Write-Host "Round trip result: $pass passed, $fail failed, $skip skipped, $([int]$sw.Elapsed.TotalMinutes) minutes"
+
+if ($env:GITHUB_STEP_SUMMARY) {
+    $lines = @("### Apply and Restore round trip ($($Group -join ', '))", '', "$pass passed, $fail failed, $skip skipped", '', '| Action pair | Check | Result | Detail |', '|---|---|---|---|')
+    foreach ($r in $script:Results) { $lines += ('| {0} | {1} | {2} | {3} |' -f $r.Case, $r.Variant, $r.Status, ($r.Detail -replace '\|', '/')) }
+    $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+}
+if ($fail -gt 0) { exit 1 }
+exit 0

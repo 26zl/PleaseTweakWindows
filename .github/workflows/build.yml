@@ -235,6 +235,10 @@ jobs:
         run: ./tools/Test-SecurityWeakening.ps1
         shell: pwsh
 
+      - name: Verify no parameter is overwritten by a variable that differs only in case
+        run: ./tools/Test-ParameterShadowing.ps1
+        shell: pwsh
+
   functional-testing:
     name: Functional Testing
     runs-on: windows-latest
@@ -482,6 +486,41 @@ jobs:
 
           Write-Host "[+] All revert scripts have correct structure"
         shell: pwsh
+
+  # Runs Apply, Apply again and Restore Default for the action pairs on the throwaway runner and compares the
+  # machine with a snapshot taken before; see tools/Test-RoundTrip.ps1 for what is left out and why.
+  # Separate job: it changes real settings and must not disturb the build. Nothing is uploaded.
+  roundtrip:
+    name: Apply and Restore round trip (${{ matrix.name }})
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: privacy
+            groups: "'Privacy Security'"
+          - name: network security
+            groups: "'Network Security'"
+          - name: system security
+            groups: "'System Security'"
+          - name: defender, exploit protection, device guard, edge
+            groups: "'Defender','Exploit Protection','Device Guard','Edge'"
+          - name: debloat, performance, gaming, network, customize, update
+            groups: "'Debloat','Performance','Gaming optimizations','Network optimizations','Customize','Windows Update'"
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Apply and Restore Default compared with a snapshot
+        run: ./tools/Test-RoundTrip.ps1 -Group ${{ matrix.groups }}
+        shell: powershell
 
   build-exe:
     name: Build Windows EXE
