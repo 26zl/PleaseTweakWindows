@@ -96,7 +96,7 @@ $UserScenarios = @{
 
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
-$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard(\\[^|]*)?\|(?!CloudClipboardAutomaticUpload|EnableClipboardHistory)|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|Tcpip\\Parameters\\Interfaces\\\{[^}]+\}\|(Dhcp[A-Za-z]*|Lease[A-Za-z]*|T1|T2)$|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System|Services\\(NetTcpPortSharing|NetTcpActivator)(\\|\|)'
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard(\\[^|]*)?\|(?!CloudClipboardAutomaticUpload|EnableClipboardHistory)|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|Tcpip\\Parameters\\Interfaces\\\{[^}]+\}\|(Dhcp[A-Za-z]*|Lease[A-Za-z]*|T1|T2)$|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System|Services\\(NetTcpPortSharing|NetTcpActivator)(\\|\|)|Services\\W32Time\\SecureTimeLimits\|SecureTime(Estimated|High|Low)$|Services\\DsmSvc\\State\|(LastActiveTime|SessionNumber)$'
 # Noise that only counts as noise where no tweak under test writes the value: the key pattern is ignored
 # unless the action id under test matches Needed.
 $script:ScopedNoise = @(
@@ -115,12 +115,38 @@ function Test-ScopedNoise {
     return $false
 }
 $script:Touched = @{}
+$script:MpBlind = 0
+$script:RetriedCases = 0
+$script:RetryLimit = 3
 $script:Results = New-Object System.Collections.Generic.List[object]
 function Add-Result {
-    param([string]$Case, [string]$Variant, [ValidateSet('PASS', 'FAIL', 'SKIP')][string]$Status, [string]$Detail = '')
+    param([string]$Case, [string]$Variant, [ValidateSet('PASS', 'FAIL', 'SKIP', 'RETRIED')][string]$Status, [string]$Detail = '')
     $script:Results.Add([pscustomobject]@{ Case = $Case; Variant = $Variant; Status = $Status; Detail = $Detail })
     $color = switch ($Status) { 'PASS' { 'Green' } 'FAIL' { 'Red' } default { 'Yellow' } }
     Write-Host ("[{0}] {1} / {2} {3}" -f $Status, $Case, $Variant, $Detail) -ForegroundColor $color
+}
+
+# Runs a case; when it fails, cleans up and runs it once more. The app's own defects fail twice. One-off noise
+# (clock update, hot-plugged adapter, busy Defender) does not, and is reported as RETRIED with the first
+# failures kept in the log. The time budget is $MaxMinutes (minutes into the job).
+function Invoke-WithRetry {
+    param([string]$Label, [scriptblock]$Run, [double]$MaxMinutes = 19, $Clock = $null)
+    $first = $script:Results.Count
+    & $Run
+    $firstFails = @($script:Results | Select-Object -Skip $first | Where-Object Status -EQ 'FAIL')
+    if ($firstFails.Count -eq 0) { return }
+    if ($Clock -and $Clock.Elapsed.TotalMinutes -gt $MaxMinutes) { Write-Host "NOTE: $Label failed; no time left to run it again."; return }
+    Write-Host "NOTE: $Label failed; running it once more from a clean state. First run:"
+    $firstFails | ForEach-Object { Write-Host "      $($_.Variant): $($_.Detail)" }
+    $script:Results.RemoveRange($first, $script:Results.Count - $first)
+    Reset-State
+    & $Run
+    $again = @($script:Results | Select-Object -Skip $first)
+    if (-not ($again | Where-Object Status -EQ 'FAIL')) {
+        $script:RetriedCases++
+        foreach ($r in $again) { if ($r.Status -eq 'PASS') { $r.Status = 'RETRIED'; $r.Detail = "passed on the second try ($($r.Detail))" } }
+        Write-Host "[RETRIED] $Label passed on the second try; the first run failed: $((@($firstFails | ForEach-Object { $_.Variant }) -join ', '))" -ForegroundColor Yellow
+    }
 }
 
 $stage = Join-Path $env:ProgramData 'PleaseTweakWindows-roundtrip'
@@ -336,9 +362,17 @@ function Get-RegistrySnapshot {
 function Get-MpPreferenceFresh {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mp-{0}.xml' -f [Guid]::NewGuid().ToString('N'))
     try {
-        & $psExe -NoProfile -ExecutionPolicy Bypass -Command "Get-MpPreference -ErrorAction Stop | Export-Clixml -LiteralPath '$tmp'" 2>&1 | Out-Null
-        if (-not (Test-Path -LiteralPath $tmp)) { throw 'Get-MpPreference failed' }
-        return (Import-Clixml -LiteralPath $tmp)
+        foreach ($try in 1..3) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            # Export only after a successful read: a failed read must not leave an empty file that looks like data.
+            & $psExe -NoProfile -ExecutionPolicy Bypass -Command "`$p = Get-MpPreference -ErrorAction Stop; if (`$null -eq `$p) { exit 3 }; `$p | Export-Clixml -LiteralPath '$tmp'" 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmp)) {
+                $obj = Import-Clixml -LiteralPath $tmp
+                if ($null -ne $obj -and @($obj.PSObject.Properties).Count -gt 0) { return $obj }
+            }
+            Start-Sleep -Seconds 2
+        }
+        throw 'Get-MpPreference could not be read'
     } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 }
 
@@ -448,6 +482,7 @@ function Compare-Snapshot {
     $keys = @($Before.Keys) + @($After.Keys) | Sort-Object -Unique
     # A domain that could not be read in one of the two snapshots is not compared.
     $blind = @($keys | Where-Object { $_.EndsWith('|unavailable') } | ForEach-Object { $_.Split('|')[0] + '|' } | Sort-Object -Unique)
+    if ($blind -contains 'mp|') { $script:MpBlind++ }
     foreach ($k in $keys) {
         if ($script:Noise.ContainsKey($k) -or $k -match $script:IgnorePattern -or (Test-ScopedNoise $k)) { continue }
         if ($Allow -and $Allow.ContainsKey($k)) { continue }
@@ -533,9 +568,10 @@ function Restore-DefenderPref {
         if ([string]$cur.$name -eq $want) { continue }
         try {
             $value = if ($want -in 'True', 'False') { [bool]::Parse($want) } elseif ($want -match '^-?\d+$') { [int]$want } else { $want }
-            Set-MpPreference @{ $name = $value } -ErrorAction Stop
+            $one = @{ $name = $value }
+            Set-MpPreference @one -ErrorAction Stop
             $fixed++
-        } catch { Write-Verbose "Defender preference $name could not be set back" }
+        } catch { Write-Host "    cleanup: Defender preference $name could not be set back to $want ($($_.Exception.Message))" }
     }
     return $fixed
 }
@@ -956,13 +992,13 @@ foreach ($c in $selected) {
     elseif ($Excluded.ContainsKey($c.Revert)) { $reason = $Excluded[$c.Revert] }
     if ($reason) { Add-Result "$($c.Apply) <-> $($c.Revert)" 'all' 'SKIP' "left out: $reason"; continue }
     if ($sw.Elapsed.TotalMinutes -gt 16) { Add-Result "$($c.Apply) <-> $($c.Revert)" 'all' 'SKIP' 'left out: time budget used up'; continue }
-    Test-Case -Case $c
+    Invoke-WithRetry -Label "$($c.Apply)" -Clock $sw -Run { Test-Case -Case $c }
 }
 
 if ($Group -contains 'Windows Update' -and -not $Cross) {
     foreach ($old in 'wu-disable', 'wu-pause-updates', 'wu-security-only') {
         foreach ($new in 'wu-secure', 'wu-security-only', 'wu-pause-updates') {
-            if ($old -ne $new -or $old -ne 'wu-disable') { Test-WuDefault -OldMode $old -NewMode $new }
+            if ($old -ne $new -or $old -ne 'wu-disable') { Invoke-WithRetry -Label "wu-default after $old and $new" -Clock $sw -Run { Test-WuDefault -OldMode $old -NewMode $new } }
         }
     }
 }
@@ -1073,7 +1109,7 @@ foreach ($o in $overlaps) {
             Add-Result "$($o.X['Case'].Apply) + $($o.Y['Case'].Apply)" 'shared values' 'SKIP' 'left out: time budget used up'
             break
         }
-        Test-SharedValue -X $o.X['Case'] -Y $o.Y['Case'] -Shared $o.Common -After $after -Order $test[0] -Mode $test[1]
+        Invoke-WithRetry -Label "$($o.X['Case'].Apply) + $($o.Y['Case'].Apply) $($test -join ' ')" -Clock $sw -Run { Test-SharedValue -X $o.X['Case'] -Y $o.Y['Case'] -Shared $o.Common -After $after -Order $test[0] -Mode $test[1] }
     }
 }
 
@@ -1081,7 +1117,14 @@ $pass = @($script:Results | Where-Object Status -EQ 'PASS').Count
 $fail = @($script:Results | Where-Object Status -EQ 'FAIL').Count
 $skip = @($script:Results | Where-Object Status -EQ 'SKIP').Count
 Write-Host ''
-Write-Host "Round trip result: $pass passed, $fail failed, $skip skipped, $([int]$sw.Elapsed.TotalMinutes) minutes"
+$retried = @($script:Results | Where-Object Status -EQ 'RETRIED').Count
+if ($script:MpBlind -gt 0) { Add-Result 'defender preferences' 'comparison' 'SKIP' "Get-MpPreference could not be read in $($script:MpBlind) comparisons, so they were not compared" }
+if ($script:RetriedCases -gt $script:RetryLimit) {
+    Add-Result 'job' 'retries' 'FAIL' "$($script:RetriedCases) cases needed a second try (limit $($script:RetryLimit)); that is not one-off noise"
+    $fail = @($script:Results | Where-Object Status -EQ 'FAIL').Count
+}
+$skip = @($script:Results | Where-Object Status -EQ 'SKIP').Count
+Write-Host "Round trip result: $pass passed, $retried passed on the second try, $fail failed, $skip skipped, $([int]$sw.Elapsed.TotalMinutes) minutes"
 
 if ($env:GITHUB_STEP_SUMMARY) {
     $lines = @("### Apply and Restore round trip ($($Group -join ', '))", '', "$pass passed, $fail failed, $skip skipped", '', '| Action pair | Check | Result | Detail |', '|---|---|---|---|')

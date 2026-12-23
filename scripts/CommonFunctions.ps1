@@ -581,10 +581,12 @@ function Set-PTWMpPreference {
             # Get-MpPreference can return the old value for a moment after Set-MpPreference, so read again before
             # deciding that a preference did not change.
             $pending = @($before.Keys | Where-Object { $null -ne $before[$_] -and $before[$_] -isnot [array] })
+            # A bool or number that already has the wanted value cannot change, so there is nothing to wait for.
+            $settled = @($pending | Where-Object { $w = $Pref[$_]; ($w -is [bool] -or $w -is [int]) -and [string]$w -eq [string]$before[$_] })
             foreach ($try in 1..5) {
                 $after = Get-PTWMpPreferenceRetry
                 $pending = @($pending | Where-Object { [string]$before[$_] -eq [string]$after.$_ })
-                if ($pending.Count -eq 0) { break }
+                if (@($pending | Where-Object { $settled -notcontains $_ }).Count -eq 0) { break }
                 Start-Sleep -Seconds 1
             }
             foreach ($n in $before.Keys) {
