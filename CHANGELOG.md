@@ -107,8 +107,8 @@ the CycloneDX SBOM of each version are published on the
 - Restore steps that failed in the network, privacy and hibernation reverts were logged only at
   verbose level, so the UI reported success; they now count as errors.
 - Accessibility: the search box, the update banner buttons and each tweak's progress spinner have
-  screen reader names, the update notice is a polite live region, and the log can be scrolled with
-  the keyboard.
+  screen reader names, the update notice is a polite live region, the log can be scrolled with
+  the keyboard, and the help text of a disabled Apply button says which setting it needs first.
 - Restore Default for the account lockout policy puts back the threshold, duration and window that
   were set before Apply (read with `secedit`, so the Windows display language does not matter) instead
   of always writing 10/10/10. Without a saved record it still falls back to those defaults.
@@ -151,6 +151,12 @@ the CycloneDX SBOM of each version are published on the
   accounts, if one of them put a link in it or anything outside `logs` and `state`: Debloat runs a
   SYSTEM task from that folder and resets every ACL below it. A link that an earlier version locked
   in with the folder sets it aside as well.
+- The scripts are extracted to `%PROGRAMDATA%\PleaseTweakWindows.scripts-<id>`, which only administrators
+  and SYSTEM can change, instead of `%TEMP%`. A process without elevation can rename any folder in the
+  user's temp folder and put another one in its place; the app checks the script it starts, but not the
+  files that script loads (`CommonFunctions.ps1`, `.reg` files), and all of them run as administrator. A
+  folder left by a crash is removed at the next start, and System Cleanup now also removes the
+  `pleasetweakwindows-scripts-*` folders that older versions left in `%TEMP%`.
 - App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17

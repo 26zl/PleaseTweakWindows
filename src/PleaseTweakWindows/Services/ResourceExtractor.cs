@@ -1,19 +1,29 @@
 using System.Reflection;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using Microsoft.Extensions.Logging;
 
 namespace PleaseTweakWindows.Services;
 
 public sealed class ResourceExtractor
 {
+    internal const string InUseMarker = ".in-use";
+
     private readonly ILogger<ResourceExtractor> _logger;
+    private readonly string _commonAppData;
     private string? _scriptsDirectory;
+    // Kept open while this instance uses its folder, so that another instance does not take it for a leftover.
+    private FileStream? _inUse;
     private readonly object _lock = new();
 
     public ResourceExtractor(ILoggerFactory loggerFactory)
+        : this(loggerFactory, Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData))
+    {
+    }
+
+    // Tests extract below a folder of their own.
+    internal ResourceExtractor(ILoggerFactory loggerFactory, string commonAppData)
     {
         _logger = loggerFactory.CreateLogger<ResourceExtractor>();
+        _commonAppData = commonAppData;
     }
 
     public string PrepareScriptsPath()
@@ -23,22 +33,25 @@ public sealed class ResourceExtractor
             if (_scriptsDirectory != null)
                 return _scriptsDirectory;
 
+            RemoveLeftovers();
             // Execute only scripts embedded in this build, never loose files beside the EXE.
             _logger.LogInformation("Extracting scripts from embedded resources");
-            var tempDir = CreateTempDirectory();
+            var directory = AppPaths.CreateScriptsDirectory(_commonAppData);
             try
             {
-                ExtractFromEmbeddedResources(tempDir);
-                Directory.CreateDirectory(Path.Combine(tempDir, ".runtime"));
+                _inUse = new FileStream(
+                    Path.Combine(directory, InUseMarker), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                ExtractFromEmbeddedResources(directory);
+                Directory.CreateDirectory(Path.Combine(directory, ".runtime"));
             }
             catch
             {
-                try { Directory.Delete(tempDir, recursive: true); }
+                try { ReleaseAndDelete(directory); }
                 catch (Exception ex) { _logger.LogDebug(ex, "Cleanup after extraction failure failed"); }
                 throw;
             }
-            _scriptsDirectory = tempDir;
-            return tempDir;
+            _scriptsDirectory = directory;
+            return directory;
         }
     }
 
@@ -49,79 +62,59 @@ public sealed class ResourceExtractor
             if (_scriptsDirectory == null) return;
             try
             {
-                if (Directory.Exists(_scriptsDirectory))
-                {
-                    Directory.Delete(_scriptsDirectory, recursive: true);
-                    _logger.LogDebug("Cleaned up temp scripts directory: {Dir}", _scriptsDirectory);
-                }
+                ReleaseAndDelete(_scriptsDirectory);
+                _logger.LogDebug("Cleaned up the scripts directory: {Dir}", _scriptsDirectory);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to cleanup temp directory: {Dir}", _scriptsDirectory);
+                _logger.LogWarning(ex, "Could not remove the scripts directory; the next start tries again: {Dir}", _scriptsDirectory);
             }
             _scriptsDirectory = null;
         }
     }
 
-    private string CreateTempDirectory()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"pleasetweakwindows-scripts-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        RestrictDirectoryPermissions(tempDir);
-        return tempDir;
-    }
-
-    private void RestrictDirectoryPermissions(string directory)
+    // A crash, or a tool still running at exit, leaves the folder of an earlier run behind.
+    private void RemoveLeftovers()
     {
         try
         {
-            var dirInfo = new DirectoryInfo(directory);
-            var security = dirInfo.GetAccessControl();
-
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
-            foreach (FileSystemAccessRule rule in rules)
+            foreach (var directory in AppPaths.GetScriptsDirectories(_commonAppData))
             {
-                security.RemoveAccessRule(rule);
+                try
+                {
+                    // Another account could have put a link in any other folder and steered the delete through it.
+                    if (!AppPaths.IsAdminOnlyDirectory(directory)) continue;
+                    // Throws while the instance that owns the folder is running.
+                    using (new FileStream(
+                        Path.Combine(directory, InUseMarker), FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                    DeleteScripts(directory);
+                    _logger.LogInformation("Removed the scripts directory of an earlier run: {Dir}", directory);
+                }
+                catch (Exception ex) { _logger.LogDebug(ex, "Kept the scripts directory {Dir}", directory); }
             }
-
-            var currentUser = WindowsIdentity.GetCurrent().User
-                ?? throw new InvalidOperationException("Could not resolve current user SID");
-            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            var localSystem = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-
-            security.SetOwner(administrators);
-
-            security.AddAccessRule(new FileSystemAccessRule(
-                administrators,
-                FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(
-                localSystem,
-                FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(
-                currentUser,
-                FileSystemRights.ReadAndExecute | FileSystemRights.ListDirectory | FileSystemRights.Read,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-
-            dirInfo.SetAccessControl(security);
-            _logger.LogDebug("Restricted temp directory permissions to elevated administrators + read-only current user: {Dir}", directory);
         }
-        catch (Exception ex)
+        catch (Exception ex) { _logger.LogDebug(ex, "Could not look for scripts directories of earlier runs"); }
+    }
+
+    private void ReleaseAndDelete(string directory)
+    {
+        _inUse?.Dispose();
+        _inUse = null;
+        if (Directory.Exists(directory))
+            DeleteScripts(directory);
+    }
+
+    // The marker goes last: when a file is still in use, the next start finds the marker and tries again.
+    private static void DeleteScripts(string directory)
+    {
+        foreach (var entry in new DirectoryInfo(directory).GetFileSystemInfos())
         {
-            _logger.LogError(ex, "Failed to restrict temp directory permissions: {Dir}", directory);
-            try { Directory.Delete(directory, recursive: true); }
-            catch (Exception cleanupEx) { _logger.LogDebug(cleanupEx, "Cleanup after ACL failure failed"); }
-            throw new InvalidOperationException(
-                $"Could not secure scripts directory {directory}. Refusing to continue with world-readable temp dir.", ex);
+            if (entry is DirectoryInfo folder)
+                folder.Delete(recursive: true);
+            else if (entry.Name != InUseMarker)
+                entry.Delete();
         }
+        Directory.Delete(directory, recursive: true);
     }
 
     private void ExtractFromEmbeddedResources(string targetDir)

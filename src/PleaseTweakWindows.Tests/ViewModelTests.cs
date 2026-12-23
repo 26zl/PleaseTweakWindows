@@ -38,6 +38,28 @@ public class ViewModelTests
         globallyRunning.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(false, "Test")]
+    [InlineData(true, "Do that first. Test")]
+    public void SubTweakApplyHelpText_SaysWhyApplyIsUnavailable(bool unmet, string expected)
+    {
+        var executor = new Mock<IScriptExecutor>();
+        var dialogs = new Mock<IDialogService>();
+        var model = new SubTweak("Test tweak", SubTweakType.Toggle, "test-apply", "test-restore", "Test")
+        {
+            Requires = unmet
+                ? new SubTweakRequirement(@"HKEY_LOCAL_MACHINE\SOFTWARE\PleaseTweakWindows\__DefinitelyDoesNotExist__",
+                    "Enabled", 1, "Do that first.")
+                : null
+        };
+        var viewModel = new SubTweakViewModel(
+            model, "apply.ps1", "restore.ps1", "scripts", executor.Object, dialogs.Object,
+            new RestorePointGuard(dialogs.Object, executor.Object, NullLoggerFactory.Instance), new LogPanelViewModel(),
+            () => false, _ => { }, _ => { });
+
+        viewModel.ApplyHelpText.Should().Be(expected);
+    }
+
     [Fact]
     public void LogPanel_BoundsRenderedLinesInOneTrimChunk()
     {

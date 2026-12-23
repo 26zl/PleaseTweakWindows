@@ -113,7 +113,7 @@ REM Debug build (no publish, no UAC)
 dotnet build PleaseTweakWindows.sln
 ```
 
-Hot-edit PowerShell scripts under `scripts/` — they are re-embedded into the DLL on every build, and `ResourceExtractor` extracts them to a permission-restricted temp directory at app startup. No need to touch `Build.bat` during iteration.
+Hot-edit PowerShell scripts under `scripts/` — they are re-embedded into the DLL on every build, and `ResourceExtractor` extracts them at app startup to `%ProgramData%\PleaseTweakWindows.scripts-<id>`, which only administrators can change. No need to touch `Build.bat` during iteration.
 
 ## Build a Local Release-Style EXE
 

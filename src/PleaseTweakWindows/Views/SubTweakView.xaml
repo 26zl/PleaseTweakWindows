@@ -25,7 +25,7 @@
                     Style="{StaticResource ApplyButton}"
                     Command="{Binding ApplyCommand}"
                     AutomationProperties.Name="{Binding Name, StringFormat='Apply {0}'}"
-                    AutomationProperties.HelpText="{Binding Description}"
+                    AutomationProperties.HelpText="{Binding ApplyHelpText}"
                     ToolTip="{Binding RequirementMessage}"
                     ToolTipService.ShowOnDisabled="True"
                     Margin="8,0,0,0">

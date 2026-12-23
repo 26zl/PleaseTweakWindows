@@ -349,14 +349,6 @@ public class ScriptExecutorTests
     }
 
     [Fact]
-    public void MaintenanceCleanup_KeepsExtractedScriptsFolder()
-    {
-        // The app extracts its scripts under %TEMP%, so System Cleanup must not delete them mid-session.
-        ReadEmbeddedScript("Maintenance/maintenance.ps1")
-            .Should().Contain("-notlike 'pleasetweakwindows-scripts-*'");
-    }
-
-    [Fact]
     public void SmbRevert_DoesNotTurnSigningOff()
     {
         // Windows 11 24H2+ requires SMB signing by default, so Restore Default must not disable it.

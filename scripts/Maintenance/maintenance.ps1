@@ -147,9 +147,7 @@ switch ($Action.ToLowerInvariant()) {
         }
         $skippedItems = 0
         foreach ($p in $paths) {
-            # Keep the app's extracted scripts; later actions in this session run from there.
-            foreach ($entry in @(Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Name -notlike 'pleasetweakwindows-scripts-*' })) {
+            foreach ($entry in @(Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue)) {
                 $skippedItems += Remove-PTWTempItem -Path $entry.FullName
             }
         }

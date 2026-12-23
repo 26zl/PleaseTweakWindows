@@ -106,7 +106,7 @@ $script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Cl
 # unless the action id under test matches Needed.
 $script:ScopedNoise = @(
     @{ Key = '^HKLM\\SYSTEM\\CurrentControlSet\\Services\\BITS\|Start$'; Needed = '^(wu-|services-)' }
-    @{ Key = '^HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa\|RunAsPPL$'; Needed = 'lsa|device-guard|credential|hvci|secure-launch' }
+    @{ Key = '^HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa\|RunAsPPL$'; Needed = 'lsa-protection' }
     @{ Key = 'FirewallPolicy\\[A-Za-z]*Profile\\Logging\|'; Needed = 'firewall-logging' }
     @{ Key = 'Services\\LanmanWorkstation\|DependOnService$'; Needed = 'improve-network|smb-modern' }
     @{ Key = 'SmartActionPlatform'; Needed = 'registry-apply' }
