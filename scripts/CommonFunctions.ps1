@@ -1568,7 +1568,7 @@ function Get-PTWMitigationState {
 function Get-PTWMitigationRegistry {
     param([Parameter(Mandatory)][string]$Target)
     if ($Target -eq 'System') {
-        return @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel'; Names = @('MitigationOptions', 'MitigationAuditOptions') }
+        return @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel'; Names = @('MitigationOptions', 'MitigationAuditOptions', 'EAFModules') }
     }
     return @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$Target"; Names = @('MitigationOptions', 'MitigationAuditOptions', 'EAFModules') }
 }
@@ -1583,7 +1583,11 @@ function Save-PTWMitigationState {
     )
     if ($script:PTWActionKind -ne 'Apply') { return }
     $reg = Get-PTWMitigationRegistry -Target $Target
-    foreach ($name in $reg.Names) { Add-PTWJournalEntry -Path $reg.Path -Name $name }
+    # Every mitigation already has the wanted state (an older version applied it): nothing to put back later.
+    $states = @($Mitigations | ForEach-Object { Get-PTWMitigationState -Target $Target -Mitigation $_ })
+    if (@($states | Where-Object { $_ -ne $Wanted }).Count -gt 0) {
+        foreach ($name in $reg.Names) { Add-PTWJournalEntry -Path $reg.Path -Name $name }
+    }
     foreach ($m in $Mitigations) {
         $state = Get-PTWMitigationState -Target $Target -Mitigation $m
         if ($state -and $state -ne $Wanted) {

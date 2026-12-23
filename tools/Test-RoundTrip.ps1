@@ -96,7 +96,7 @@ $UserScenarios = @{
 
 # --- Helpers ---------------------------------------------------------------------------------------
 # Settings that Windows changes by itself while the test runs (search index revision, clipboard history).
-$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard(\\[^|]*)?\|(?!CloudClipboardAutomaticUpload|EnableClipboardHistory)|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
+$script:IgnorePattern = 'InstalledPackagedAppsRevision|\\Software\\Microsoft\\Clipboard(\\[^|]*)?\|(?!CloudClipboardAutomaticUpload|EnableClipboardHistory)|\\CloudStore\\|\\Explorer\\(StartPage|Taskband)|UserAssist|\\RecentDocs|\\Windows Defender\\(Signature|Scan|Real-Time)|GlobalAssocChangedCounter|PostAppInstallTasksCompleted|Tcpip\\Parameters\\Interfaces\\\{[^}]+\}\|(Dhcp[A-Za-z]*|Lease[A-Za-z]*|T1|T2)$|WidgetsStateLastRun|Session Manager\\?\|SetupExecute|TrustedInstaller\|Start|Services\\(KslD|WdAiNisDrv)\|Start|AppIso\\FirewallRules|\\Linkage\|(Bind|Export|Route)|mp\|defender\.(AttackSurfaceReductionRequireAdminToUnblock|PromptEvidenceCollection)|Printing\\PrintJobCleanupTask|W32Time\\Config\|LastKnownGoodTime|Control\\Lsa\|IsPplAutoEnabled|SharedAccess\\Epoch|FirewallPolicy\\RestrictedServices\\Configurable\\System'
 # Noise that only counts as noise where no tweak under test writes the value: the key pattern is ignored
 # unless the action id under test matches Needed.
 $script:ScopedNoise = @(
@@ -506,11 +506,30 @@ function Remove-RawRegistry {
 }
 
 # Brings the registry values in $Target back after a failed case, so one failure does not hide the next.
+# Defender preferences are not in the registry snapshot; put the ones a test changed back.
+function Restore-DefenderPref {
+    param([hashtable]$Target)
+    $fixed = 0
+    try { $cur = Get-MpPreference -ErrorAction Stop } catch { return 0 }
+    foreach ($k in @($Target.Keys | Where-Object { $_ -match '^mp\|defender\.[A-Za-z0-9]+$' })) {
+        $name = $k.Substring('mp|defender.'.Length)
+        $want = [string]$Target[$k]
+        if ([string]$cur.$name -eq $want) { continue }
+        try {
+            $value = if ($want -in 'True', 'False') { [bool]::Parse($want) } elseif ($want -match '^-?\d+$') { [int]$want } else { $want }
+            Set-MpPreference @{ $name = $value } -ErrorAction Stop
+            $fixed++
+        } catch { Write-Verbose "Defender preference $name could not be set back" }
+    }
+    return $fixed
+}
+
 function Restore-RegistryFromSnapshot {
     param([hashtable]$Target)
     $now = @{}
     Get-RegistrySnapshot -Snap $now
     $fixed = 0
+    $fixed += Restore-DefenderPref -Target $Target
     $plan = [regex]::Match([string]$Target['power|scheme'], '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}').Value
     if ($plan -and $now['power|scheme'] -notmatch $plan) { & powercfg.exe /setactive $plan 2>&1 | Out-Null; $fixed++ }
     foreach ($k in @($now.Keys)) {
@@ -609,6 +628,7 @@ function Test-Case {
 
         $r1 = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind -Pair $Case.Pair
         $s1 = Get-FullSnapshot -Slow:$slow
+        Write-Host ('    saved state after Apply: ' + ((Get-ChildItem -LiteralPath $stateDir -Filter '*.json' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', '))
         if ($r1.Exit -ne 0) {
             if (Test-Unsupported $r1) {
                 Add-Result $name 'apply' 'SKIP' 'the machine does not support this setting'
@@ -649,6 +669,8 @@ function Test-Case {
         foreach ($k in (@($s0.Keys) + @($s2.Keys) | Sort-Object -Unique)) {
             if ($s0[$k] -eq $s1[$k] -and $s2[$k] -ne $s0[$k] -and $s2[$k] -eq $rOld[$k]) { $allow[$k] = $true }
         }
+        # Restore of DoH removes the encrypted-DNS templates and leaves the DNS servers on purpose (it says so).
+        if ($Case.Apply -eq 'doh-enable') { foreach ($k in (@($s0.Keys) + @($s2.Keys))) { if ($k -match '^dns\||\|NameServer$') { $allow[$k] = $true } } }
         $left = Compare-Snapshot -Before $s0 -After $s2 -Allow $allow
         $leftItems = @($left | ForEach-Object { $_ })
         $allowed = @(Compare-Snapshot -Before $s0 -After $s2 | ForEach-Object { $_ } | Where-Object { $_ -notin $leftItems })
@@ -740,7 +762,9 @@ function Test-Case {
         $n2 = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert' -Pair $Case.Pair
         $rNew = Get-FullSnapshot -Slow:$slow
         $diffUp = Compare-Snapshot -Before $rOld -After $rNew
-        if ($o1.Exit -ne 0 -or $o3.Exit -ne 0 -or $n1.Exit -ne 0 -or $n2.Exit -ne 0) {
+        if (($n2.Exit -ne 0 -and (Test-Unsupported $n2)) -or ($n1.Exit -ne 0 -and (Test-Unsupported $n1))) {
+            Add-Result $name 'upgrade' 'SKIP' 'the machine does not support this setting'
+        } elseif ($o1.Exit -ne 0 -or $o3.Exit -ne 0 -or $n1.Exit -ne 0 -or $n2.Exit -ne 0) {
             Add-Result $name 'upgrade' 'FAIL' "exit codes old-apply=$($o1.Exit) apply=$($n1.Exit) restore=$($n2.Exit)"
             Write-Host ((($n1.Output + $n2.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
         } elseif ($diffUp.Count -gt 0) {
@@ -958,7 +982,7 @@ function Test-SharedValue {
             } else {
                 $problem = @($Shared | Where-Object { $afterFirst[$_] -ne $applied[$_] } | ForEach-Object { "$_ : $($applied[$_]) -> $($afterFirst[$_])" })
                 $what = "Restore of $($restoring.Apply) changed $($problem.Count) values that another applied tweak still uses ($from)"
-                if ($problem.Count -eq 0 -and $r1.Output -notmatch 'still needed by') {
+                if ($problem.Count -eq 0 -and $r1.Output -notmatch 'still needed by|Kept ') {
                     $problem = @('the script kept the values but did not say so')
                     $what = "Restore of $($restoring.Apply) kept shared values without telling the user why ($from)"
                 }
@@ -989,6 +1013,8 @@ for ($i = 0; $i -lt $names.Count; $i++) {
         $x = $script:Touched[$names[$i]]
         $y = $script:Touched[$names[$j]]
         if ($Cross -and $x['Case'].Apply -ne $CrossFirst -and $y['Case'].Apply -ne $CrossFirst) { continue }
+        # The Windows Update modes share values by design; Test-WuDefault checks them.
+        if ($x['Case'].Apply -like 'wu-*' -and $y['Case'].Apply -like 'wu-*') { continue }
         # Alternatives that are never applied together (DNS providers) share a value by design.
         if ($x['Case'].Apply -match '^(dns-|doh-)' -and $y['Case'].Apply -match '^(dns-|doh-)') { continue }
         $common = @($x['Keys'] | Where-Object { $y['Keys'] -contains $_ })

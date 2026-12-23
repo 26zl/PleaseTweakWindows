@@ -50,7 +50,8 @@ function Restore-VbsMasterIfUnused {
 
     $otherState = if ($RevertedFeature -eq 'hvci') { 'device-guard-credential-guard.json' } else { 'device-guard-hvci.json' }
     if (Test-PTWState -Name $otherState) {
-        Write-PTWLog "Left VBS master switches in place (the other DeviceGuard tweak is still applied)" "INFO"
+        $otherName = if ($RevertedFeature -eq 'hvci') { 'Credential Guard' } else { 'Memory Integrity' }
+        Write-PTWLog "Kept the VBS master switches: still needed by $otherName" "INFO"
         return
     }
     if (Test-PTWState -Name 'device-guard-vbs.json') {
@@ -80,7 +81,7 @@ function Clear-VbsMasterIfUnused {
         Remove-RegValueSafe -Path $dg -Name 'RequirePlatformSecurityFeatures'
         Write-PTWLog "Cleared VBS master switches (no DeviceGuard scenario remains enabled)" "INFO"
     } else {
-        Write-PTWLog "Left VBS master switches in place (another DeviceGuard scenario is still enabled)" "INFO"
+        Write-PTWLog "Kept the VBS master switches: still needed by an enabled DeviceGuard scenario" "INFO"
     }
 }
 
