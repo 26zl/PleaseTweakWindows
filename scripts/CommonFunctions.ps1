@@ -265,6 +265,11 @@ function Set-RegValueSafe {
         if ($PSCmdlet.ShouldProcess("$Path\\$Name", "Set registry value")) {
             if (Invoke-PTWJournalRestore -Path $Path -Name $Name) { return }
             Add-PTWJournalEntry -Path $Path -Name $Name -NewKind $Type -NewValue $Value
+            # Writing the value it already has changes nothing and fails on keys that only the system may write.
+            if (Test-PTWRecordEqualsTarget -Record (Get-PTWRegistryValueRecord -Path $Path -Name $Name) -Kind $Type -Value $Value) {
+                Write-PTWDetail "  OK (already set)"
+                return
+            }
             if (-not (Test-Path -LiteralPath $Path)) {
                 New-Item -Path $Path -Force -ErrorAction Stop | Out-Null
                 Write-PTWDetail "  Created registry key: $Path"

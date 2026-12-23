@@ -499,15 +499,19 @@ jobs:
       matrix:
         include:
           - name: privacy
-            groups: "'Privacy Security'"
-          - name: network security
-            groups: "'Network Security'"
+            args: "-Group 'Privacy Security'"
+          - name: network security 1/2
+            args: "-Group 'Network Security' -Part 1/2"
+          - name: network security 2/2
+            args: "-Group 'Network Security' -Part 2/2"
           - name: system security
-            groups: "'System Security'"
+            args: "-Group 'System Security'"
           - name: defender, exploit protection, device guard, edge
-            groups: "'Defender','Exploit Protection','Device Guard','Edge'"
-          - name: debloat, performance, gaming, network, customize, update
-            groups: "'Debloat','Performance','Gaming optimizations','Network optimizations','Customize','Windows Update'"
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge'"
+          - name: debloat, performance, gaming, network
+            args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations'"
+          - name: customize, windows update
+            args: "-Group 'Customize','Windows Update'"
 
     steps:
       - name: Harden Runner
@@ -519,7 +523,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Apply and Restore Default compared with a snapshot
-        run: ./tools/Test-RoundTrip.ps1 -Group ${{ matrix.groups }}
+        run: ./tools/Test-RoundTrip.ps1 ${{ matrix.args }}
         shell: powershell
 
   probe-mitigation:

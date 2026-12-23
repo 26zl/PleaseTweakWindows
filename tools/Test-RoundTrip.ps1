@@ -19,6 +19,8 @@ param(
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path,
     [string[]]$Group = @(),
     [string[]]$Only = @(),
+    # "2/3": the second of three shares of the selected pairs, so a long list can run in parallel jobs.
+    [string]$Part = '',
     [switch]$List,
     [int]$ScriptTimeoutSeconds = 240
 )
@@ -454,11 +456,14 @@ function Set-RawRegistry {
     $pathPart, $name = $SnapKey.Split('|', 2)
     $hive, $sub = $pathPart.Split('\', 2)
     $root = $script:Hives[$hive]
-    $key = $root.CreateSubKey($sub)
     try {
-        $kind, $data = ConvertTo-RegData -Text $Text
-        $key.SetValue($name, $data, [Microsoft.Win32.RegistryValueKind]$kind)
-    } finally { $key.Close() }
+        $key = $root.OpenSubKey($sub, $true)
+        if (-not $key) { $key = $root.CreateSubKey($sub) }
+        try {
+            $kind, $data = ConvertTo-RegData -Text $Text
+            $key.SetValue($name, $data, [Microsoft.Win32.RegistryValueKind]$kind)
+        } finally { $key.Close() }
+    } catch { Write-Verbose "cannot reset $sub $name : $($_.Exception.Message)" }
 }
 
 function Remove-RawRegistry {
@@ -470,8 +475,10 @@ function Remove-RawRegistry {
         try { $root.DeleteSubKeyTree($sub, $false) } catch { Write-Verbose "key $sub" }
         return
     }
-    $key = $root.OpenSubKey($sub, $true)
-    if ($key) { try { $key.DeleteValue($name, $false) } finally { $key.Close() } }
+    try {
+        $key = $root.OpenSubKey($sub, $true)
+        if ($key) { try { $key.DeleteValue($name, $false) } finally { $key.Close() } }
+    } catch { Write-Verbose "cannot remove $sub $name" }
 }
 
 # Brings the registry values in $Target back after a failed case, so one failure does not hide the next.
@@ -712,6 +719,13 @@ foreach ($c in $cases) {
     if ($Group.Count -gt 0 -and $Group -notcontains $c.Group) { continue }
     if ($Only.Count -gt 0 -and $Only -notcontains $c.Apply) { continue }
     $selected.Add($c)
+}
+if ($Part -match '^(\d+)/(\d+)$') {
+    $n = [int]$Matches[1]
+    $m = [int]$Matches[2]
+    $shared = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $selected.Count; $i++) { if (($i % $m) -eq ($n - 1)) { $shared.Add($selected[$i]) } }
+    $selected = $shared
 }
 Write-Host "Round trip: $($selected.Count) of $($cases.Count) action pairs selected."
 if ($List) { $selected | ForEach-Object { '{0}  {1} <-> {2}' -f $_.Group, $_.Apply, $_.Revert }; return }

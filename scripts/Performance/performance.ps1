@@ -225,7 +225,12 @@ switch ($Action.ToLowerInvariant()) {
         # Snapshot the registry-file section keys as a convenience backup.
         Backup-RegistryPath -Action $Action -Paths (Get-RegOptimizeBackupPath)
         try {
-            Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', 'SUB_PCIE', 'EXPRESS', '0')
+            # Not every machine has this PCIe power setting (virtual machines, some laptops): not worth failing the rest.
+            try {
+                Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', 'SUB_PCIE', 'EXPRESS', '0')
+            } catch {
+                Write-Output "[!] PCIe Link State Power Management could not be set: $($_.Exception.Message)"
+            }
             # Throw on import failure so rollback runs and no applied marker is written.
             if (-not (Import-LocalRegistryFile -FileName "Registry-Optimize.reg" -Journal)) {
                 throw "Registry-Optimize.reg failed its integrity check or reg.exe import"

@@ -148,6 +148,26 @@ function Get-PtwTweakedServiceName {
     }
 }
 
+# Sets every service Start value listed in a services .reg file through the journaled helpers. Unlike a
+# reg.exe import it skips values that are already set (service keys such as RpcSs refuse writes even when
+# nothing would change) and does not create stub keys for services this Windows does not have.
+function Set-PtwServiceStartFromReg {
+    param([Parameter(Mandatory)][string]$RegPath)
+
+    if (-not (Test-PtwFileChecksum -Path $RegPath)) {
+        Write-Warning "$RegPath failed integrity verification."
+        return $false
+    }
+    $errorsBefore = $script:PTWErrorCount
+    $starts = Get-PtwTweakedServiceStart -RegPath $RegPath
+    foreach ($name in ($starts.Keys | Sort-Object)) {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
+        if (-not (Test-Path -LiteralPath $key)) { continue }
+        Set-RegValueSafe -Path $key -Name 'Start' -Type 'DWord' -Value $starts[$name]
+    }
+    return ($script:PTWErrorCount -eq $errorsBefore)
+}
+
 # The "Start" value each service gets from the tweaked registry file, by service key name.
 function Get-PtwTweakedServiceStart {
     param([Parameter(Mandatory)][string]$RegPath)
@@ -620,8 +640,8 @@ Get-AppxPackage -AllUsers | ForEach-Object {
                 exit 1
             }
             try {
-                if (-not (Import-RegistryFile -RegFile $regPath)) {
-                    throw 'The service configuration failed integrity verification or reg.exe import.'
+                if (-not (Set-PtwServiceStartFromReg -RegPath $regPath)) {
+                    throw 'The service configuration failed integrity verification or a start type could not be set.'
                 }
                 Start-Sleep -Seconds 2
                 # Treat missing or enabled target services as failures.
@@ -637,7 +657,7 @@ Get-AppxPackage -AllUsers | ForEach-Object {
                 if (Test-PTWState -Name $script:PtwServicesStateName) {
                     Restore-PTWRegistrySnapshot -StateName $script:PtwServicesStateName
                     Write-Output "[+] Rollback applied. Restart to finish restoring the services."
-                } elseif ((Test-Path $defaultRegPath) -and (Import-RegistryFile -RegFile $defaultRegPath)) {
+                } elseif ((Test-Path $defaultRegPath) -and (Set-PtwServiceStartFromReg -RegPath $defaultRegPath)) {
                     Write-Output "[+] Rollback applied with Windows defaults. Restart to finish restoring the services."
                 } else {
                     Write-Output "[-] Rollback FAILED. Services may remain disabled - run 'Restore Default Services'."
@@ -666,8 +686,8 @@ Get-AppxPackage -AllUsers | ForEach-Object {
         Write-Output "[*] No saved service start types found; restoring Windows default start types..."
         $regPath = Join-Path $PSScriptRoot "regs\servicesDefault.reg"
         if (Test-Path $regPath) {
-            if (-not (Import-RegistryFile -RegFile $regPath)) {
-                Write-Output "[-] ERROR: services default import failed integrity verification or reg.exe import."
+            if (-not (Set-PtwServiceStartFromReg -RegPath $regPath)) {
+                Write-Output "[-] ERROR: the default service start types failed integrity verification or could not be set."
                 exit 1
             }
             Start-Sleep -Seconds 2
