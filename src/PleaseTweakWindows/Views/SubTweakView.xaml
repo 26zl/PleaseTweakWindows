@@ -56,6 +56,7 @@
 
             <ProgressBar Grid.Column="3"
                          Style="{StaticResource PtwSpinner}"
+                         AutomationProperties.Name="{Binding Name, StringFormat='{}{0} is running'}"
                          Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}"
                          Margin="8,0,0,0" />
         </Grid>
