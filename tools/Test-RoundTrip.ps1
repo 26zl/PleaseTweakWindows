@@ -225,7 +225,12 @@ function Format-RegValue {
     $raw = $Key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     switch ($kind) {
         'Binary' { $data = [BitConverter]::ToString([byte[]]$raw) }
-        'MultiString' { $data = (@($raw) -join '|') }
+        'MultiString' {
+            # Service dependencies have no order and no case.
+            $items = @($raw)
+            if ($Name -eq 'DependOnService') { $items = @($items | ForEach-Object { ([string]$_).ToLowerInvariant() } | Sort-Object) }
+            $data = ($items -join '|')
+        }
         'DWord' { $data = [string]([uint32]([int64]$raw -band 0xFFFFFFFFL)) }
         default { $data = [string]$raw }
     }
@@ -671,6 +676,8 @@ function Test-Case {
         }
         # Restore of DoH removes the encrypted-DNS templates and leaves the DNS servers on purpose (it says so).
         if ($Case.Apply -eq 'doh-enable') { foreach ($k in (@($s0.Keys) + @($s2.Keys))) { if ($k -match '^dns\||\|NameServer$') { $allow[$k] = $true } } }
+        # wu-default never brings back a stop or pause, even when it was there before Apply (rule of the app).
+        if ($Case.Revert -eq 'wu-default') { foreach ($k in @($s0.Keys)) { if ($k -match 'WindowsUpdate\\AU\|(AUOptions|NoAutoUpdate)$' -and -not $s2.ContainsKey($k)) { $allow[$k] = $true } } }
         $left = Compare-Snapshot -Before $s0 -After $s2 -Allow $allow
         $leftItems = @($left | ForEach-Object { $_ })
         $allowed = @(Compare-Snapshot -Before $s0 -After $s2 | ForEach-Object { $_ } | Where-Object { $_ -notin $leftItems })
@@ -725,7 +732,12 @@ function Test-Case {
             $ra = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind $applyKind -Pair $Case.Pair
             $rr = Invoke-Ptw -Script $Case.RevertScript -Action $Case.Revert -Kind 'revert' -Pair $Case.Pair
             $u2 = Get-FullSnapshot -Slow:$slow
-            $uleft = Compare-Snapshot -Before $u0 -After $u2
+            # A value the user already had equal to the tweak is not recorded; Restore gives the documented default.
+            $uallow = @{}
+            foreach ($k in (@($u0.Keys) + @($u2.Keys) | Sort-Object -Unique)) {
+                if ($u0[$k] -eq $s1[$k] -and $u2[$k] -ne $u0[$k] -and $s2[$k] -eq $u2[$k]) { $uallow[$k] = $true }
+            }
+            $uleft = Compare-Snapshot -Before $u0 -After $u2 -Allow $uallow
             if ($ra.Exit -ne 0 -or $rr.Exit -ne 0) {
                 Add-Result $name 'user value' 'FAIL' "exit codes apply=$($ra.Exit) restore=$($rr.Exit)"
                 Write-Host ((($ra.Output + $rr.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
@@ -765,8 +777,10 @@ function Test-Case {
         if (($n2.Exit -ne 0 -and (Test-Unsupported $n2)) -or ($n1.Exit -ne 0 -and (Test-Unsupported $n1))) {
             Add-Result $name 'upgrade' 'SKIP' 'the machine does not support this setting'
         } elseif ($o1.Exit -ne 0 -or $o3.Exit -ne 0 -or $n1.Exit -ne 0 -or $n2.Exit -ne 0) {
-            Add-Result $name 'upgrade' 'FAIL' "exit codes old-apply=$($o1.Exit) apply=$($n1.Exit) restore=$($n2.Exit)"
-            Write-Host ((($n1.Output + $n2.Output) -split "`r?`n") | Select-Object -Last 15 | Out-String)
+            Add-Result $name 'upgrade' 'FAIL' "exit codes old-apply=$($o1.Exit) old-apply-2=$($o3.Exit) apply=$($n1.Exit) restore=$($n2.Exit)"
+            foreach ($bad in @($o1, $o3, $n1, $n2) | Where-Object { $_.Exit -ne 0 }) {
+                Write-Host ($bad.Output -split "`r?`n" | Where-Object { $_ -match 'WARN|\[!\]|\[-\]|rror|failed' } | Select-Object -First 12 | Out-String)
+            }
         } elseif ($diffUp.Count -gt 0) {
             Add-Result $name 'upgrade' 'FAIL' "$($diffUp.Count) settings differ from what the released version's Restore gave"
             Show-Diff $diffUp 'Restore after an upgrade, compared with the released behaviour'
@@ -867,7 +881,11 @@ function Get-Touch {
     try {
         $r = Invoke-Ptw -Script $Case.ApplyScript -Action $Case.Apply -Kind 'apply' -Pair $Case.Pair
         $after = Get-FullSnapshot
-        if ($r.Exit -ne 0) { Add-Result "$($Case.Apply)" 'cross apply' 'FAIL' "exit code $($r.Exit)"; return }
+        if ($r.Exit -ne 0) {
+            Add-Result "$($Case.Apply)" 'cross apply' 'FAIL' "exit code $($r.Exit)"
+            Write-Host ($r.Output -split "`r?`n" | Where-Object { $_ -match 'WARN|\[!\]|\[-\]|rror|failed' } | Select-Object -First 12 | Out-String)
+            return
+        }
         $script:Touched[$Case.Apply] = @{ Case = $Case; After = $after; Keys = @(Get-ChangedKey -Before $before -After $after) }
     } finally {
         Restore-AfterFailure -Baseline $before

@@ -574,13 +574,11 @@ function Set-PTWMpPreference {
 
     if ($script:PTWActionKind -eq 'Apply' -and $before.Count -gt 0) {
         try {
-            $after = Get-PTWMpPreferenceRetry
+            # Get-MpPreference can still return the old value right after Set-MpPreference, so do not compare.
             foreach ($n in $before.Keys) {
                 $old = $before[$n]
                 if ($null -eq $old -or $old -is [array]) { continue }
-                if ([string]$old -ne [string]$after.$n) {
-                    Save-PTWPreviousState -StateName 'defender-preferences.json' -Key $n -Data @{ Value = $old }
-                }
+                Save-PTWPreviousState -StateName 'defender-preferences.json' -Key $n -Data @{ Value = $old }
             }
         } catch {
             Write-Warning "Could not record the previous Defender preferences: $($_.Exception.Message)"

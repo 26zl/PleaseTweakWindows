@@ -165,8 +165,8 @@ function Set-PtwServiceStartFromReg {
         if (-not (Test-Path -LiteralPath $key)) { continue }
         $errorsAtService = $script:PTWErrorCount
         Set-RegValueSafe -Path $key -Name 'Start' -Type 'DWord' -Value $starts[$name]
-        # Windows keeps a few service keys (Wdi*) writable only by TrustedInstaller; leave those as they are.
-        if ($script:PTWErrorCount -gt $errorsAtService -and $name -match '^Wdi') {
+        # Windows keeps a few service keys (Wdi*, TrustedInstaller) closed even to administrators; leave those as they are.
+        if ($script:PTWErrorCount -gt $errorsAtService -and $name -match '^(Wdi|TrustedInstaller$)') {
             $script:PTWErrorCount = $errorsAtService
             Write-Output "[!] $name is protected by Windows; its start type was left as it is."
         }
