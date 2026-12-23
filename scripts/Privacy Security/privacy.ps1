@@ -262,6 +262,9 @@ function Invoke-UiHibernationDisable {
     Write-Output "[*] Disabling hibernation..."
 
     try {
+        $hibernateKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
+        $wasOn = [int](Get-ItemProperty -LiteralPath $hibernateKey -Name 'HibernateEnabled' -ErrorAction SilentlyContinue).HibernateEnabled
+        Save-PTWPreviousState -StateName 'hibernation.json' -Key 'hibernate' -Data @{ Enabled = ($wasOn -eq 1) }
         powercfg -h off | Out-Null
         if ($LASTEXITCODE -ne 0) {
             $script:PTWErrorCount++
@@ -371,10 +374,21 @@ $script:PtwTelemetryTasks = @(
 
 function Invoke-TelemetryTasksDisable {
     Write-Output "[*] Disabling telemetry / CEIP / feedback scheduled tasks..."
+    # Remember which tasks were enabled, so Restore Default does not enable one the user had turned off.
+    try {
+        Save-PTWPreviousState -StateName 'telemetry-tasks.json' -Key '__applied__'
+    } catch {
+        Write-Output "[-] ERROR: could not save the current task state ($($_.Exception.Message)). Nothing was changed."
+        $script:PTWErrorCount++
+        return
+    }
     foreach ($t in $script:PtwTelemetryTasks) {
         try {
             $task = Get-ScheduledTask -TaskPath $t.Path -TaskName $t.Name -ErrorAction SilentlyContinue
             if ($task) {
+                if ([string]$task.State -ne 'Disabled') {
+                    Save-PTWPreviousState -StateName 'telemetry-tasks.json' -Key "$($t.Path)$($t.Name)" -Data @{ State = 'Enabled' }
+                }
                 Disable-ScheduledTask -TaskPath $t.Path -TaskName $t.Name -ErrorAction Stop | Out-Null
                 Write-Output "  [OK] Disabled $($t.Path)$($t.Name)"
             }
@@ -616,7 +630,8 @@ switch ($Action.ToLowerInvariant()) {
                 Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ResetServerAddresses -ErrorAction Stop
                 Write-Output " [OK] DNS reset to automatic on: $($adapter.Name)"
             } catch {
-                Write-Output " [WARN] Could not reset DNS on: $($adapter.Name)"
+                Write-Output "[-] Could not reset DNS on $($adapter.Name): $($_.Exception.Message)"
+                $script:PTWErrorCount++
             }
         }
         ipconfig /flushdns | Out-Null

@@ -78,9 +78,43 @@ function Set-AdapterBinding {
     }[$Mode]
 
     $failed = 0
+    # Restore Default puts each binding back the way it was before IPv4-Only; the plan above is the fallback.
+    $savedBindings = @{}
+    if ($Mode -eq 'Default') {
+        foreach ($item in (Get-PTWPreviousState -StateName 'adapter-bindings.json')) { $savedBindings[[string]$item.Key] = [bool]$item.Enabled }
+    }
+    $restoredKeys = New-Object System.Collections.Generic.List[string]
     foreach ($adapter in $adapters) {
         if ($PSCmdlet.ShouldProcess($adapter, "Apply adapter bindings: $Mode")) {
-            foreach ($id in $bindingPlan.Enable) {
+            if ($Mode -eq 'IPv4Only') {
+                $saveFailed = $false
+                foreach ($id in @($bindingPlan.Enable) + @($bindingPlan.Disable)) {
+                    $current = Get-NetAdapterBinding -Name $adapter -ComponentID $id -ErrorAction SilentlyContinue
+                    if ($null -eq $current) { continue }
+                    try {
+                        Save-PTWPreviousState -StateName 'adapter-bindings.json' -Key "$adapter|$id" -Data @{ Enabled = [bool]$current.Enabled }
+                    } catch {
+                        Write-Output "[-] ERROR: could not save the current bindings of '$adapter' ($($_.Exception.Message)). Nothing was changed on it."
+                        $script:PTWErrorCount++
+                        $saveFailed = $true
+                        break
+                    }
+                }
+                if ($saveFailed) { continue }
+            }
+            $enableIds = @($bindingPlan.Enable)
+            $disableIds = @($bindingPlan.Disable)
+            foreach ($id in @($bindingPlan.Enable)) {
+                $savedKey = "$adapter|$id"
+                if ($savedBindings.ContainsKey($savedKey)) {
+                    $restoredKeys.Add($savedKey)
+                    if (-not $savedBindings[$savedKey]) {
+                        $enableIds = @($enableIds | Where-Object { $_ -ne $id })
+                        $disableIds += $id
+                    }
+                }
+            }
+            foreach ($id in $enableIds) {
                 try { Enable-NetAdapterBinding -Name $adapter -ComponentID $id -ErrorAction Stop }
                 catch {
                     # Ignore components that do not apply to the adapter type.
@@ -90,7 +124,7 @@ function Set-AdapterBinding {
                     }
                 }
             }
-            foreach ($id in $bindingPlan.Disable) {
+            foreach ($id in $disableIds) {
                 try { Disable-NetAdapterBinding -Name $adapter -ComponentID $id -ErrorAction Stop }
                 catch {
                     $b = Get-NetAdapterBinding -Name $adapter -ComponentID $id -ErrorAction SilentlyContinue
@@ -100,6 +134,9 @@ function Set-AdapterBinding {
                 }
             }
         }
+    }
+    if ($failed -eq 0 -and $restoredKeys.Count -gt 0) {
+        Remove-PTWStateItem -StateName 'adapter-bindings.json' -Keys $restoredKeys.ToArray()
     }
     if ($failed -gt 0) {
         Write-Output "[!] Network adapter bindings set to $Mode on $($adapters.Count) adapter(s), but $failed change(s) failed."
@@ -159,13 +196,16 @@ function Invoke-SmartNetworkOptimization {
         foreach ($Adapter in $Adapters) {
             Write-Output "  Processing: $($Adapter.InterfaceDescription)"
 
-            # Record that we are disabling power management so revert can re-enable it.
-            $nicSnapshot += [PSCustomObject]@{
-                Adapter         = $Adapter.Name
-                Type            = "PowerManagement"
-                RegistryKeyword = ""
-                DisplayName     = ""
-                DisplayValue    = "Enabled"
+            # Record that we are disabling power management so revert can re-enable it, unless it was already off.
+            $powerManagement = Get-NetAdapterPowerManagement -Name $Adapter.Name -ErrorAction SilentlyContinue
+            if ($null -eq $powerManagement -or [string]$powerManagement.AllowComputerToTurnOffDevice -ne 'Disabled') {
+                $nicSnapshot += [PSCustomObject]@{
+                    Adapter         = $Adapter.Name
+                    Type            = "PowerManagement"
+                    RegistryKeyword = ""
+                    DisplayName     = ""
+                    DisplayValue    = "Enabled"
+                }
             }
             try {
                 $Adapter | Disable-NetAdapterPowerManagement -ErrorAction Stop
@@ -239,28 +279,28 @@ function Invoke-SmartNetworkOptimization {
         }
     }
 
-    # Persist the snapshot so the restore action can reconstruct the adapter changes.
+    # Persist the snapshot so the restore action can reconstruct the adapter changes. One record is kept for
+    # all runs and a setting already in it keeps its first value, so running Apply twice cannot replace the
+    # original values with the ones the first run wrote.
     if ($nicSnapshot.Count -gt 0) {
-        $backupDir = Get-PTWNicBackupDir
-        if ($backupDir) {
-            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-            $snapshotFile = Join-Path $backupDir "smart-optimize_${stamp}.json"
-            try {
-                $nicSnapshot | ConvertTo-Json -Depth 4 | Out-File -FilePath $snapshotFile -Encoding UTF8 -Force
-                Write-Output "[+] Adapter settings snapshot saved for restore: $snapshotFile"
-
-                # Keep enough history for interrupted/repeated runs without retaining state forever.
-                Get-ChildItem -LiteralPath $backupDir -Filter 'smart-optimize_*.json' -File -ErrorAction SilentlyContinue |
-                    Sort-Object LastWriteTime -Descending |
-                    Select-Object -Skip 5 |
-                    Remove-Item -Force -ErrorAction SilentlyContinue
-            } catch {
-                Write-Output "[!] Could not save adapter snapshot (restore may need manual reset): $($_.Exception.Message)"
-                $script:PTWErrorCount++
-            }
+        try {
+            $items = @($nicSnapshot | ForEach-Object {
+                [PSCustomObject]@{
+                    Key             = "$($_.Adapter)|$($_.Type)|$($_.DisplayName)"
+                    Adapter         = $_.Adapter
+                    Type            = $_.Type
+                    RegistryKeyword = $_.RegistryKeyword
+                    DisplayName     = $_.DisplayName
+                    DisplayValue    = $_.DisplayValue
+                }
+            })
+            Add-PTWStateItem -StateName 'smart-optimize.json' -Items $items
+            Write-Output "[+] Adapter settings snapshot saved for restore"
+        } catch {
+            Write-Output "[!] Could not save adapter snapshot (restore may need manual reset): $($_.Exception.Message)"
+            $script:PTWErrorCount++
         }
     }
-
     Write-Output "[+] Smart Optimization Complete!"
 }
 
@@ -270,28 +310,40 @@ function Restore-SmartNetworkOptimization {
     Set-RegDword -Path $regKey -Name "NetworkThrottlingIndex" -Value 10
     Set-RegDword -Path $regKey -Name "SystemResponsiveness" -Value 20
 
-    $backupDir = Get-PTWNicBackupDir
-    $snapshot = if ($backupDir) {
-        Get-ChildItem -Path $backupDir -Filter 'smart-optimize_*.json' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-    }
-    if (-not $snapshot) {
-        Write-Output "[-] ERROR: No adapter snapshot was found. Registry defaults were restored, but adapter properties need manual review."
-        $script:PTWErrorCount++
-        return
-    }
-
+    $entries = @()
+    $snapshotName = 'smart-optimize.json'
     try {
-        $entries = @(Get-Content -LiteralPath $snapshot.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)
+        $entries = @(Get-PTWStateItem -StateName $snapshotName)
     } catch {
         Write-Output "[-] ERROR: Could not read adapter snapshot: $($_.Exception.Message)"
         $script:PTWErrorCount++
         return
     }
-
+    $legacySnapshot = $null
+    if ($entries.Count -eq 0) {
+        # Releases up to 2.2.1 wrote a timestamped file per run; use the newest when there is no record.
+        $backupDir = Get-PTWNicBackupDir
+        $legacySnapshot = if ($backupDir) {
+            Get-ChildItem -Path $backupDir -Filter 'smart-optimize_*.json' -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 1
+        }
+        if (-not $legacySnapshot) {
+            Write-Output "[-] ERROR: No adapter snapshot was found. Registry defaults were restored, but adapter properties need manual review."
+            $script:PTWErrorCount++
+            return
+        }
+        try {
+            $entries = @(Get-Content -LiteralPath $legacySnapshot.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)
+        } catch {
+            Write-Output "[-] ERROR: Could not read adapter snapshot: $($_.Exception.Message)"
+            $script:PTWErrorCount++
+            return
+        }
+    }
     $knownAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
     $restored = 0
+    $restoredKeys = New-Object System.Collections.Generic.List[string]
     $errorsBeforeRestore = $script:PTWErrorCount
     foreach ($entry in $entries) {
         if ($knownAdapters -notcontains [string]$entry.Adapter) {
@@ -313,19 +365,21 @@ function Restore-SmartNetworkOptimization {
                 throw "unknown snapshot entry type '$($entry.Type)'"
             }
             $restored++
+            if ($null -ne $entry.Key) { $restoredKeys.Add([string]$entry.Key) }
         } catch {
             Write-Output "[!] Could not restore '$($entry.DisplayName)' on '$($entry.Adapter)': $($_.Exception.Message)"
             $script:PTWErrorCount++
         }
     }
-    Write-Output "[+] Restored $restored adapter setting(s) from $($snapshot.Name)"
-    if ($script:PTWErrorCount -eq $errorsBeforeRestore) {
-        Remove-Item -LiteralPath $snapshot.FullName -Force -ErrorAction SilentlyContinue
-    } else {
-        Write-Output "[!] The snapshot was retained because one or more adapter settings could not be restored."
+    Write-Output "[+] Restored $restored adapter setting(s) from the saved snapshot"
+    if ($restoredKeys.Count -gt 0) { Remove-PTWStateItem -StateName $snapshotName -Keys $restoredKeys.ToArray() }
+    if ($legacySnapshot -and $script:PTWErrorCount -eq $errorsBeforeRestore) {
+        Remove-Item -LiteralPath $legacySnapshot.FullName -Force -ErrorAction SilentlyContinue
+    }
+    if ($script:PTWErrorCount -ne $errorsBeforeRestore) {
+        Write-Output "[!] The snapshot was retained for the settings that could not be restored."
     }
 }
-
 #endregion
 
 #region Action Dispatcher

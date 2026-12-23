@@ -171,14 +171,12 @@ function Restore-ImproveNetworkSecurity {
         $netbt = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
         if (Test-Path $netbt) {
             Get-ChildItem -Path $netbt -ErrorAction SilentlyContinue | ForEach-Object {
-                try {
-                    Set-ItemProperty -Path $_.PSPath -Name 'NetbiosOptions' -Type DWord -Value 0 -Force -ErrorAction Stop | Out-Null
-                } catch {
-                    Write-PTWLog "Failed NetBIOS revert on $($_.PSChildName): $($_.Exception.Message)" "WARNING"
-                }
+                # A value recorded by Apply is put back; otherwise 0 (let DHCP decide) is the Windows default.
+                Set-RegDword -Path "$netbt\$($_.PSChildName)" -Name 'NetbiosOptions' -Value 0
             }
         }
     } catch {
+        $script:PTWErrorCount++
         Write-PTWLog "NetBIOS revert failed: $($_.Exception.Message)" "WARNING"
     }
 
@@ -214,7 +212,9 @@ function Repair-ImproveNetworkSecurity {
     param()
     if (-not $PSCmdlet.ShouldProcess("Windows Features/Capabilities", "Repair removed/disabled networking components")) { return }
 
-    # Do not install legacy features absent from a default Windows 11 system.
+    # Do not install legacy features absent from a default Windows 11 system. Features Apply turned off that
+    # were enabled before (such as SMB Direct) come back; SMB1 stays off.
+    Restore-PTWFeatureState -Names @('TelnetClient', 'WCF-TCP-PortSharing45', 'SmbDirect', 'TFTP') -Fallback None
 
     # Re-enable SMB1 driver service start type back to default (3 = Manual) if it was forced to Disabled (4).
     try {
@@ -282,7 +282,9 @@ function Restore-FirewallLoggingEnable {
             -LogBlocked NotConfigured `
             -ErrorAction Stop
     } catch {
+        $script:PTWErrorCount++
         Write-PTWLog "Set-NetFirewallProfile revert failed: $($_.Exception.Message)" "WARNING"
+        return
     }
     Write-PTWLog "Firewall logging reverted to defaults" "SUCCESS"
 }

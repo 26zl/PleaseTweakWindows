@@ -125,12 +125,8 @@ function Set-ImproveNetworkSecurity {
         $netbt = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
         if (Test-Path $netbt) {
             Get-ChildItem -Path $netbt -ErrorAction SilentlyContinue | ForEach-Object {
-                try {
-                    Set-ItemProperty -Path $_.PSPath -Name 'NetbiosOptions' -Type DWord -Value 2 -Force -ErrorAction Stop | Out-Null
-                } catch {
-                    $script:PTWErrorCount++
-                    Write-Warning "[WARN] Failed NetBIOS disable on $($_.PSChildName): $($_.Exception.Message)"
-                }
+                # The helper records the previous value, so Restore Default can put it back per interface.
+                Set-RegDword -Path "$netbt\$($_.PSChildName)" -Name 'NetbiosOptions' -Value 2
             }
         }
     } catch {
@@ -356,6 +352,9 @@ function Set-SmbModernEnforced {
     # Dialect values: 0x0202=2.0.2, 0x0210=2.1, 0x0300=3.0, 0x0302=3.0.2, 0x0311=3.1.1
     Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -Name 'Smb2DialectMin' -Type 'DWord' -Value 0x0311
     Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' -Name 'Smb2DialectMin' -Type 'DWord' -Value 0x0311
+    # The SMB cmdlets write these values themselves; record what they replace first.
+    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -Names @('EncryptData', 'RejectUnencryptedAccess', 'RequireSecuritySignature', 'EnableSecuritySignature')
+    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' -Names @('RequireSecuritySignature', 'EnableSecuritySignature')
     try {
         Set-SmbServerConfiguration -EncryptData $true -RejectUnencryptedAccess $false -RequireSecuritySignature $true -EnableSecuritySignature $true -Confirm:$false -ErrorAction Stop | Out-Null
         Set-SmbClientConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Confirm:$false -ErrorAction Stop | Out-Null

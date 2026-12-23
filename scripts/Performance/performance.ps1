@@ -169,7 +169,10 @@ switch ($Action.ToLowerInvariant()) {
             if (-not (Test-PowerSchemeExistence -SchemeId $schemeId)) {
                 Invoke-PowerCfg -Arguments @('/duplicatescheme', 'e9a42b02-d5df-448d-aa00-03f14749eb61', $schemeId)
             }
-            if ((Get-ActivePowerSchemeId) -ne $schemeId) {
+            $previousScheme = Get-ActivePowerSchemeId
+            if ($previousScheme -ne $schemeId) {
+                # Restore Default returns to this plan instead of assuming Balanced.
+                if ($previousScheme) { Save-PTWPreviousState -StateName 'power-plan.json' -Key 'active-scheme' -Data @{ Guid = $previousScheme } }
                 Invoke-PowerCfg -Arguments @('/setactive', $schemeId)
             }
         } catch {
@@ -187,10 +190,16 @@ switch ($Action.ToLowerInvariant()) {
         $balancedScheme = '381b4222-f694-41f0-9685-ff5bb260df2e'
         $ptwScheme = '99999999-9999-9999-9999-999999999999'
         try {
-            if (-not (Test-PowerSchemeExistence -SchemeId $balancedScheme)) {
+            $targetScheme = $balancedScheme
+            $savedScheme = @(Get-PTWPreviousState -StateName 'power-plan.json') | Select-Object -First 1
+            if ($savedScheme -and [string]$savedScheme.Guid -ne $ptwScheme -and (Test-PowerSchemeExistence -SchemeId ([string]$savedScheme.Guid))) {
+                $targetScheme = [string]$savedScheme.Guid
+            }
+            if (-not (Test-PowerSchemeExistence -SchemeId $targetScheme)) {
                 throw "The Windows Balanced power plan is missing. Refusing to delete or overwrite custom plans."
             }
-            Invoke-PowerCfg -Arguments @('/setactive', $balancedScheme)
+            Invoke-PowerCfg -Arguments @('/setactive', $targetScheme)
+            Remove-PTWStateItem -StateName 'power-plan.json' -Keys @('active-scheme')
             if (Test-PowerSchemeExistence -SchemeId $ptwScheme) {
                 Invoke-PowerCfg -Arguments @('/delete', $ptwScheme)
             }
@@ -249,11 +258,11 @@ switch ($Action.ToLowerInvariant()) {
             Remove-ClassicContextMenuOverride
             Restore-LegacyChromeUpdateService
             Write-Output "[+] SUCCESS: Default registry settings restored (restart required)"
+            # Clear the marker registry-apply sets so the tweak can be re-applied later.
+            Remove-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue
         } else {
-            Write-Output "[-] ERROR: Registry-Defaults.reg failed its integrity check or reg.exe import"
+            Write-Output "[-] ERROR: Registry-Defaults.reg failed its integrity check or reg.exe import; the applied marker was kept so Restore Default can be retried."
         }
-        # Clear the marker registry-apply sets so the tweak can be re-applied later.
-        Remove-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue
         Exit-PTW
     }
 

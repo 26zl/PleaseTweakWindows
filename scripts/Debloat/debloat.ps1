@@ -512,15 +512,22 @@ Get-AppxPackage -AllUsers | ForEach-Object {
 
     "features-virtualization-disable" {
         Write-Output "[*] Disabling Windows virtualization features..."
-        Disable-OptionalFeaturesSafe -Names $script:PtwVirtualizationFeatures
+        # Features that were already enabled before Apply stay enabled; the rest are turned off.
+        Restore-PTWFeatureState -Names $script:PtwVirtualizationFeatures -Fallback Disable
         Write-Output "[+] SUCCESS: virtualization features disabled (reboot required)"
         Exit-PTW
     }
 
     "reserved-storage-disable" {
         Write-Output "[*] Disabling Windows Reserved Storage (frees the ~7 GB set aside for updates)..."
-        Write-Output "[!] NOTE: Set-ReservedStorageState fails if a feature update is mid-flight; rerun after updates settle. Restore Default re-enables it."
+        Write-Output "[!] NOTE: Set-ReservedStorageState fails if a feature update is mid-flight; rerun after updates settle. Restore Default puts back the state it had before."
         try {
+            try {
+                $before = [string](Get-WindowsReservedStorageState -ErrorAction Stop).ReservedStorageState
+                if ($before) { Save-PTWPreviousState -StateName 'reserved-storage.json' -Key 'state' -Data @{ State = $before } }
+            } catch {
+                Write-Output "[i] Could not read the current Reserved Storage state ($($_.Exception.Message)); Restore Default will enable it."
+            }
             Set-ReservedStorageState -State Disabled -ErrorAction Stop
             Write-Output "[+] SUCCESS: Reserved Storage disabled"
         } catch {
@@ -533,8 +540,14 @@ Get-AppxPackage -AllUsers | ForEach-Object {
     "reserved-storage-enable" {
         Write-Output "[*] Re-enabling Windows Reserved Storage..."
         try {
-            Set-ReservedStorageState -State Enabled -ErrorAction Stop
-            Write-Output "[+] SUCCESS: Reserved Storage enabled"
+            $savedStorage = @(Get-PTWPreviousState -StateName 'reserved-storage.json') | Select-Object -First 1
+            if ($savedStorage -and [string]$savedStorage.State -eq 'Disabled') {
+                Write-Output "[i] Reserved Storage was already disabled before Apply; leaving it disabled."
+            } else {
+                Set-ReservedStorageState -State Enabled -ErrorAction Stop
+                Write-Output "[+] SUCCESS: Reserved Storage enabled"
+            }
+            Remove-PTWStateItem -StateName 'reserved-storage.json' -Keys @('state')
         } catch {
             Write-Output "[-] ERROR: could not enable Reserved Storage: $($_.Exception.Message)"
             exit 1

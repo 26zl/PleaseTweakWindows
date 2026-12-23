@@ -187,6 +187,8 @@ function Restore-DefenderMaxProtection {
     Invoke-MpPrefSafe @{ SubmitSamplesConsent = 'SendSafeSamples' }
     Invoke-MpPrefSafe @{ EnableFileHashComputation = $false }
     Invoke-MpPrefSafe @{ SignatureUpdateInterval = 8 }
+    Invoke-MpPrefSafe @{ CheckForSignaturesBeforeRunningScan = $false }
+    Invoke-MpPrefSafe @{ EnableConvertWarnToBlock = $false }
     Invoke-MpPrefSafe @{ LowThreatDefaultAction = 'Clean' }
     Invoke-MpPrefSafe @{ ModerateThreatDefaultAction = 'Quarantine' }
     Invoke-MpPrefSafe @{ HighThreatDefaultAction = 'Quarantine' }
