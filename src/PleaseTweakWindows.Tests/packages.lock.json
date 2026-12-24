@@ -406,10 +406,10 @@
           "Microsoft.Extensions.DependencyInjection": "[11.0.1, )",
           "Microsoft.Extensions.Logging": "[11.0.1, )",
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.1, )",
-          "Serilog": "[4.4.2, )",
-          "Serilog.Extensions.Logging": "[11.0.1, )",
-          "Serilog.Sinks.Console": "[6.1.2, )",
-          "Serilog.Sinks.File": "[8.0.0, )"
+          "Serilog": "[4.4.1, )",
+          "Serilog.Extensions.Logging": "[11.0.0, )",
+          "Serilog.Sinks.Console": "[6.1.1, )",
+          "Serilog.Sinks.File": "[7.0.0, )"
         }
       }
     }
