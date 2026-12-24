@@ -30,6 +30,6 @@ public sealed partial class TweakRegistry
                     "Use the 'Default' mode to turn updates back on.",
             },
             new SubTweak("Secure (prompt installs of all MS products)", "wu-secure",
-                "Auto-download but prompt before installing updates, and register Microsoft Update so other Microsoft products (Office, etc.) are covered too"),
+                "Auto-download but prompt before installing updates, and register Microsoft Update so other Microsoft products (Office, etc.) are covered too; Default does not unregister it"),
         ]);
 }

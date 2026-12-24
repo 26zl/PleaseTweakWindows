@@ -56,6 +56,7 @@ $scriptsRoot = Split-Path $PSScriptRoot -Parent
 $commonFunctionsPath = Join-Path $scriptsRoot "CommonFunctions.ps1"
 if (Test-Path $commonFunctionsPath) {
     . $commonFunctionsPath
+    $script:PTWLiteralRestore = $true
 } else {
     Write-PTWLog "CommonFunctions.ps1 not found; refusing to continue" "ERROR"
     exit 1

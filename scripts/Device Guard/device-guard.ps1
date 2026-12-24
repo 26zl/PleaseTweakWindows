@@ -54,28 +54,28 @@ function Save-DeviceGuardSnapshot {
         switch ($Feature) {
             'lsa-protection' {
                 Save-PTWRegistrySnapshot -StateName 'device-guard-lsa-protection.json' -Values @(
-                    @{ Path = $lsa; Name = 'RunAsPPL' },
-                    @{ Path = $lsa; Name = 'RunAsPPLBoot' }
+                    @{ Path = $lsa; Name = 'RunAsPPL'; TargetKind = 'DWord'; TargetValue = 2 },
+                    @{ Path = $lsa; Name = 'RunAsPPLBoot'; TargetKind = 'DWord'; TargetValue = 2 }
                 )
             }
             'hvci' {
                 Save-PTWRegistrySnapshot -StateName 'device-guard-hvci.json' -Values @(
-                    @{ Path = "$dg\Scenarios\HypervisorEnforcedCodeIntegrity"; Name = 'Enabled' },
-                    @{ Path = "$dg\Scenarios\HypervisorEnforcedCodeIntegrity"; Name = 'WasEnabledBy' }
+                    @{ Path = "$dg\Scenarios\HypervisorEnforcedCodeIntegrity"; Name = 'Enabled'; TargetKind = 'DWord'; TargetValue = 1 },
+                    @{ Path = "$dg\Scenarios\HypervisorEnforcedCodeIntegrity"; Name = 'WasEnabledBy'; TargetKind = 'DWord'; TargetValue = 2 }
                 )
             }
             'credential-guard' {
                 Save-PTWRegistrySnapshot -StateName 'device-guard-credential-guard.json' -Values @(
-                    @{ Path = "$dg\Scenarios\CredentialGuard"; Name = 'Enabled' },
-                    @{ Path = $lsa; Name = 'LsaCfgFlags' }
+                    @{ Path = "$dg\Scenarios\CredentialGuard"; Name = 'Enabled'; TargetKind = 'DWord'; TargetValue = 1 },
+                    @{ Path = $lsa; Name = 'LsaCfgFlags'; TargetKind = 'DWord'; TargetValue = 2 }
                 )
             }
         }
         if ($Feature -ne 'lsa-protection') {
             # HVCI and Credential Guard share the VBS switches; whichever is applied first records them.
             Save-PTWRegistrySnapshot -StateName 'device-guard-vbs.json' -Values @(
-                @{ Path = $dg; Name = 'EnableVirtualizationBasedSecurity' },
-                @{ Path = $dg; Name = 'RequirePlatformSecurityFeatures' }
+                @{ Path = $dg; Name = 'EnableVirtualizationBasedSecurity'; TargetKind = 'DWord'; TargetValue = 1 },
+                @{ Path = $dg; Name = 'RequirePlatformSecurityFeatures'; TargetKind = 'DWord'; TargetValue = 1 }
             )
         }
     } catch {

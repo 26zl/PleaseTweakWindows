@@ -171,14 +171,12 @@ function Restore-ImproveNetworkSecurity {
         $netbt = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
         if (Test-Path $netbt) {
             Get-ChildItem -Path $netbt -ErrorAction SilentlyContinue | ForEach-Object {
-                try {
-                    Set-ItemProperty -Path $_.PSPath -Name 'NetbiosOptions' -Type DWord -Value 0 -Force -ErrorAction Stop | Out-Null
-                } catch {
-                    Write-PTWLog "Failed NetBIOS revert on $($_.PSChildName): $($_.Exception.Message)" "WARNING"
-                }
+                # A value recorded by Apply is put back; otherwise 0 (let DHCP decide) is the Windows default.
+                Set-RegDword -Path "$netbt\$($_.PSChildName)" -Name 'NetbiosOptions' -Value 0
             }
         }
     } catch {
+        $script:PTWErrorCount++
         Write-PTWLog "NetBIOS revert failed: $($_.Exception.Message)" "WARNING"
     }
 
@@ -214,7 +212,9 @@ function Repair-ImproveNetworkSecurity {
     param()
     if (-not $PSCmdlet.ShouldProcess("Windows Features/Capabilities", "Repair removed/disabled networking components")) { return }
 
-    # Do not install legacy features absent from a default Windows 11 system.
+    # Do not install legacy features absent from a default Windows 11 system. Features Apply turned off that
+    # were enabled before (such as SMB Direct) come back; SMB1 stays off.
+    Restore-PTWFeatureState -Names @('TelnetClient', 'WCF-TCP-PortSharing45', 'SmbDirect', 'TFTP') -Fallback None
 
     # Re-enable SMB1 driver service start type back to default (3 = Manual) if it was forced to Disabled (4).
     try {
@@ -274,15 +274,24 @@ function Restore-FirewallLoggingEnable {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("Windows Firewall", "Revert per-profile logging")) { return }
+    $saved = @{}
+    foreach ($item in @(Get-PTWPreviousState -StateName 'firewall-logging.json')) { $saved[[string]$item.Key] = $item }
     try {
-        Set-NetFirewallProfile -Profile Domain,Private,Public `
-            -LogFileName 'NotConfigured' `
-            -LogMaxSizeKilobytes 4096 `
-            -LogAllowed NotConfigured `
-            -LogBlocked NotConfigured `
-            -ErrorAction Stop
+        foreach ($fwProfile in 'Domain', 'Private', 'Public') {
+            $was = $saved[$fwProfile]
+            $size = if ($was -and [string]$was.LogMaxSizeKilobytes -match '^\d+$') { [int]$was.LogMaxSizeKilobytes } else { 4096 }
+            Set-NetFirewallProfile -Profile $fwProfile `
+                -LogFileName $(if ($was -and $was.LogFileName) { [string]$was.LogFileName } else { 'NotConfigured' }) `
+                -LogMaxSizeKilobytes $size `
+                -LogAllowed $(if ($was -and $was.LogAllowed) { [string]$was.LogAllowed } else { 'NotConfigured' }) `
+                -LogBlocked $(if ($was -and $was.LogBlocked) { [string]$was.LogBlocked } else { 'NotConfigured' }) `
+                -ErrorAction Stop
+        }
+        if ($saved.Count -gt 0) { Remove-PTWStateItem -StateName 'firewall-logging.json' -Keys @($saved.Keys) }
     } catch {
+        $script:PTWErrorCount++
         Write-PTWLog "Set-NetFirewallProfile revert failed: $($_.Exception.Message)" "WARNING"
+        return
     }
     Write-PTWLog "Firewall logging reverted to defaults" "SUCCESS"
 }
@@ -502,7 +511,7 @@ function Invoke-Mode {
     }
 }
 
-Write-PTWLog "Restore Default applies Windows defaults; only 'Set all networks to Public' puts back state saved at Apply. Prior custom or organization-managed values are not reconstructed." "INFO"
+Write-PTWLog "Restore Default puts back the values Apply recorded; settings without a record go to the Windows default, so prior custom or organization-managed values may not return." "INFO"
 
 if ([string]::IsNullOrWhiteSpace($Action)) {
     Write-PTWLog "No -Action provided; running Mode=$Mode for all security revert actions." "INFO"

@@ -61,6 +61,8 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
     private CancellationTokenSource _globalCts = new();
     private volatile string? _scriptsBaseDir;
     private long _keyCounter;
+    // Set by Shutdown: no script may start once the app is closing, or it would outlive the app unattended.
+    private volatile bool _shuttingDown;
 
     public bool HasActiveOperations => !_activeProcesses.IsEmpty;
 
@@ -109,6 +111,11 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
 
     public async Task<int> RunScriptAsync(string scriptPath, string? action, Action<string>? onOutput, CancellationToken cancellationToken = default)
     {
+        if (_shuttingDown)
+        {
+            onOutput?.Invoke("[!] The app is closing - script not started");
+            return CancelledExitCode;
+        }
         if (!IsValidScriptPath(scriptPath))
         {
             RejectWithError($"Invalid script path: {scriptPath}", scriptPath, action, onOutput);
@@ -214,6 +221,17 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
         }
 
         psi.Environment["PTW_EMBEDDED"] = "1";
+        // The environment is inherited from the account that started the app: set or clear, never pass through.
+        var kind = GetActionKind(scriptName, action);
+        if (kind != null)
+            psi.Environment["PTW_ACTION_KIND"] = kind;
+        else
+            psi.Environment.Remove("PTW_ACTION_KIND");
+        var pair = GetActionPair(action);
+        if (pair != null)
+            psi.Environment["PTW_ACTION_PAIR"] = pair;
+        else
+            psi.Environment.Remove("PTW_ACTION_PAIR");
         psi.Environment["PTW_LOG_DIR"] = AppPaths.GetLogsDirectory();
         if (!string.IsNullOrWhiteSpace(scriptsBaseDir))
         {
@@ -237,6 +255,11 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
             psi.Environment["SystemRoot"] = windowsDirectory;
             psi.Environment["windir"] = windowsDirectory;
             psi.Environment["ComSpec"] = Path.Combine(systemDirectory, "cmd.exe");
+            // Without this, modules that scripts load by name (NetAdapter, Defender, ...) are also searched for in the
+            // signed-in user's writable Documents folder, and the script runs elevated.
+            psi.Environment["PSModulePath"] = string.Join(Path.PathSeparator,
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsPowerShell", "Modules"),
+                Path.Combine(systemDirectory, "WindowsPowerShell", "v1.0", "Modules"));
             psi.Environment["PATH"] = string.Join(Path.PathSeparator,
                 systemDirectory,
                 windowsDirectory,
@@ -248,6 +271,47 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
         psi.Environment["PTW_TRANSCRIPT"] = "1";
 #endif
         return psi;
+    }
+
+    // Restore Default actions: the scripts read this to put back the value Apply recorded.
+    private static readonly Lazy<HashSet<string>> RevertActionIds = new(() =>
+        new TweakRegistry().GetTweaks()
+            .SelectMany(t => t.SubTweaks)
+            .Select(s => s.RevertAction)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Select(a => a!)
+            .ToHashSet(StringComparer.Ordinal));
+
+    // Buttons that only restore and have no apply counterpart in the catalog.
+    private static readonly HashSet<string> RestoreOnlyActionIds = new(StringComparer.Ordinal) { "dns-reset", "services-restore", "smart-optimize-revert", "wu-default" };
+
+    // The Apply action id of a toggle, for both of its directions. Scripts use it to tell which tweaks still need a
+    // recorded value; buttons that restore several tweaks at once have none.
+    private static readonly Lazy<Dictionary<string, string>> ActionPairs = new(() =>
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var sub in new TweakRegistry().GetTweaks().SelectMany(t => t.SubTweaks))
+        {
+            if (string.IsNullOrWhiteSpace(sub.RevertAction) || RestoreOnlyActionIds.Contains(sub.ApplyAction))
+                continue;
+            map[sub.ApplyAction] = sub.ApplyAction;
+            map[sub.RevertAction!] = sub.ApplyAction;
+        }
+        return map;
+    });
+
+    internal static string? GetActionPair(string? action) =>
+        action != null && ActionPairs.Value.TryGetValue(action, out var pair) ? pair : null;
+
+    internal static string? GetActionKind(string scriptName, string? action)
+    {
+        if (scriptName.StartsWith("revert-", StringComparison.OrdinalIgnoreCase))
+            return "revert";
+        if (action == null)
+            return null;
+        if (RestoreOnlyActionIds.Contains(action))
+            return "revert";
+        return RevertActionIds.Value.Contains(action) ? "revert" : "apply";
     }
 
     private async Task<int> ExecuteScriptAsync(
@@ -285,8 +349,18 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
             Process? process = null;
             try
             {
+                if (_shuttingDown)
+                {
+                    onOutput?.Invoke("[!] The app is closing - script not started");
+                    exitCode = CancelledExitCode;
+                    cancelledByUser = true;
+                    return exitCode;
+                }
                 process = _processRunner.Start(psi);
                 _activeProcesses[processKey] = process;
+                // Shutdown may have run between the check above and the registration, and would have missed this process.
+                if (_shuttingDown)
+                    try { process.Kill(entireProcessTree: true); } catch { }
 
                 // Apply one timeout to output reads and process exit.
                 using var timeoutCts = new CancellationTokenSource(GetTimeout(action));
@@ -515,6 +589,7 @@ public sealed partial class ScriptExecutor : IScriptExecutor, IDisposable
 
     public void Shutdown()
     {
+        _shuttingDown = true;
         foreach (var (_, process) in _activeProcesses)
         {
             try { process.Kill(entireProcessTree: true); }

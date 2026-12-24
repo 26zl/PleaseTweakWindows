@@ -349,14 +349,6 @@ public class ScriptExecutorTests
     }
 
     [Fact]
-    public void MaintenanceCleanup_KeepsExtractedScriptsFolder()
-    {
-        // The app extracts its scripts under %TEMP%, so System Cleanup must not delete them mid-session.
-        ReadEmbeddedScript("Maintenance/maintenance.ps1")
-            .Should().Contain("-notlike 'pleasetweakwindows-scripts-*'");
-    }
-
-    [Fact]
     public void SmbRevert_DoesNotTurnSigningOff()
     {
         // Windows 11 24H2+ requires SMB signing by default, so Restore Default must not disable it.
@@ -459,5 +451,90 @@ public class ScriptExecutorTests
     {
         ScriptExecutor.GetTimeout("nvidia-driver-install").Should().Be(TimeSpan.FromMinutes(45));
         ScriptExecutor.GetTimeout("telemetry-off").Should().Be(TimeSpan.FromMinutes(10));
+    }
+
+    [Fact]
+    public void ActionKind_IsRevertForRevertScriptsAndRevertActions_AndApplyOtherwise()
+    {
+        ScriptExecutor.GetActionKind("revert-privacy.ps1", "anything").Should().Be("revert");
+        ScriptExecutor.GetActionKind("revert-privacy.ps1", null).Should().Be("revert");
+        ScriptExecutor.GetActionKind("create_restore_point.ps1", null).Should().BeNull();
+        ScriptExecutor.GetActionKind("privacy.ps1", "dns-reset").Should().Be("revert");
+        ScriptExecutor.GetActionKind("privacy.ps1", "dns-google").Should().Be("apply");
+
+        var subTweaks = new TweakRegistry().GetTweaks().SelectMany(t => t.SubTweaks).ToList();
+        foreach (var revert in subTweaks.Select(s => s.RevertAction).Where(a => !string.IsNullOrWhiteSpace(a)))
+            ScriptExecutor.GetActionKind("privacy.ps1", revert).Should().Be("revert", revert);
+        string[] restoreOnly = ["dns-reset", "services-restore", "smart-optimize-revert", "wu-default"];
+        foreach (var restore in restoreOnly)
+            ScriptExecutor.GetActionKind("debloat.ps1", restore).Should().Be("revert", restore);
+        foreach (var apply in subTweaks.Select(s => s.ApplyAction).Where(a => !string.IsNullOrWhiteSpace(a)))
+        {
+            if (restoreOnly.Contains(apply) || subTweaks.Any(s => s.RevertAction == apply))
+                continue;
+            ScriptExecutor.GetActionKind("privacy.ps1", apply).Should().Be("apply", apply);
+        }
+    }
+
+    [Fact]
+    public void ActionPair_IsTheApplyIdForBothDirectionsOfAToggle_AndNullForOneWayButtons()
+    {
+        ScriptExecutor.GetActionPair("telemetry-off").Should().Be("telemetry-off");
+        ScriptExecutor.GetActionPair("telemetry-off-revert").Should().Be("telemetry-off");
+        ScriptExecutor.GetActionPair("dns-reset").Should().BeNull();
+        ScriptExecutor.GetActionPair("wu-default").Should().BeNull();
+        ScriptExecutor.GetActionPair("dns-google").Should().BeNull();
+        ScriptExecutor.GetActionPair(null).Should().BeNull();
+        ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\revert-privacy.ps1", "telemetry-off-revert")
+            .Environment["PTW_ACTION_PAIR"].Should().Be("telemetry-off");
+    }
+
+    [Fact]
+    public void BuildPsi_PassesTheActionKindToTheScript()
+    {
+        ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\privacy.ps1", "telemetry-off")
+            .Environment["PTW_ACTION_KIND"].Should().Be("apply");
+        ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\revert-privacy.ps1", "x")
+            .Environment["PTW_ACTION_KIND"].Should().Be("revert");
+    }
+
+    [Fact]
+    public void BuildPsi_DoesNotPassAnInheritedActionKindToScriptsWithoutOne()
+    {
+        var previous = Environment.GetEnvironmentVariable("PTW_ACTION_KIND");
+        Environment.SetEnvironmentVariable("PTW_ACTION_KIND", "revert");
+        try
+        {
+            var psi = ScriptExecutor.BuildScriptProcessStartInfo(@"C:\extract\create_restore_point.ps1", null);
+            psi.Environment.ContainsKey("PTW_ACTION_KIND").Should().BeFalse();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PTW_ACTION_KIND", previous);
+        }
+    }
+
+    [Fact]
+    public void BuildPsi_LimitsModuleSearchToSystemLocations()
+    {
+        var psi = ScriptExecutor.BuildScriptProcessStartInfo(
+            @"C:\extract\privacy.ps1", "telemetry-off", @"C:\extract", @"C:\protected-state");
+
+        var paths = psi.Environment["PSModulePath"]!.Split(Path.PathSeparator);
+        paths.Should().HaveCount(2);
+        paths.Should().OnlyContain(p => !p.Contains("Documents", StringComparison.OrdinalIgnoreCase));
+        paths.Should().Contain(p => p.StartsWith(Environment.SystemDirectory, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task RunScriptAsync_AfterShutdown_StartsNothing()
+    {
+        _executor.Shutdown();
+        var lines = new List<string>();
+
+        var exit = await _executor.RunScriptAsync(@"C:\extract\privacy.ps1", "telemetry-off", lines.Add, TestContext.Current.CancellationToken);
+
+        exit.Should().Be(ScriptExecutor.CancelledExitCode);
+        _mockRunner.Verify(r => r.Start(It.IsAny<System.Diagnostics.ProcessStartInfo>()), Times.Never);
     }
 }

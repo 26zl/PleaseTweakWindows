@@ -235,6 +235,14 @@ jobs:
         run: ./tools/Test-SecurityWeakening.ps1
         shell: pwsh
 
+      - name: Verify no parameter is overwritten by a variable that differs only in case
+        run: ./tools/Test-ParameterShadowing.ps1
+        shell: pwsh
+
+      - name: Verify the powercfg and auditpol parsers read translated output
+        run: ./tools/Test-LocaleParsers.ps1
+        shell: pwsh
+
   functional-testing:
     name: Functional Testing
     runs-on: windows-latest
@@ -482,6 +490,63 @@ jobs:
 
           Write-Host "[+] All revert scripts have correct structure"
         shell: pwsh
+
+  # Runs Apply, Apply again and Restore Default for the action pairs on the throwaway runner and compares the
+  # machine with a snapshot taken before; see tools/Test-RoundTrip.ps1 for what is left out and why.
+  # Separate job: it changes real settings and must not disturb the build. Nothing is uploaded.
+  roundtrip:
+    name: Apply and Restore round trip (${{ matrix.name }})
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: privacy 1/2
+            args: "-Group 'Privacy Security' -Part 1/2"
+          - name: privacy 2/2
+            args: "-Group 'Privacy Security' -Part 2/2"
+          - name: network security 1/5
+            args: "-Group 'Network Security' -Part 1/5"
+          - name: network security 2/5
+            args: "-Group 'Network Security' -Part 2/5"
+          - name: network security 3/5
+            args: "-Group 'Network Security' -Part 3/5"
+          - name: network security 4/5
+            args: "-Group 'Network Security' -Part 4/5"
+          - name: network security 5/5
+            args: "-Group 'Network Security' -Part 5/5"
+          - name: system security
+            args: "-Group 'System Security'"
+          - name: defender, exploit protection, device guard, edge 1/3
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 1/3"
+          - name: defender, exploit protection, device guard, edge 2/3
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 2/3"
+          - name: defender, exploit protection, device guard, edge 3/3
+            args: "-Group 'Defender','Exploit Protection','Device Guard','Edge' -Part 3/3"
+          - name: debloat, performance, gaming, network 1/2
+            args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations' -Part 1/2"
+          - name: debloat, performance, gaming, network 2/2
+            args: "-Group 'Debloat','Performance','Gaming optimizations','Network optimizations' -Part 2/2"
+          - name: customize, windows update
+            args: "-Group 'Customize','Windows Update'"
+          - name: values shared between categories 1/2
+            args: "-Cross -Part 1/2"
+          - name: values shared between categories 2/2
+            args: "-Cross -Part 2/2"
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Apply and Restore Default compared with a snapshot
+        run: ./tools/Test-RoundTrip.ps1 ${{ matrix.args }}
+        shell: powershell
 
   build-exe:
     name: Build Windows EXE

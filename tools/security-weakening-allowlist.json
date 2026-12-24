@@ -2,46 +2,10 @@
   "comment": "Reviewed security-weakening matches found by tools/Test-SecurityWeakening.ps1. Each entry must match one line exactly. Add an entry only after review, with the reason it is acceptable.",
   "entries": [
     {
-      "file": "scripts/Device Guard/revert-device-guard.ps1",
-      "rule": "credential-protection-off",
-      "match": "Set-RegValueSafe -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'LsaCfgFlags' -Type 'DWord' -Value 0",
-      "reason": "Restore Default fallback for Credential Guard when no pre-Apply snapshot exists (applied by an older version); the confirmation text says it then turns the feature off."
-    },
-    {
-      "file": "scripts/Device Guard/revert-device-guard.ps1",
-      "rule": "vbs-hvci-off",
-      "match": "Set-RegValueSafe -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard' -Name 'ConfigureSystemGuardLaunch' -Type 'DWord' -Value 0",
-      "reason": "Restore Default for the opt-in System Guard Secure Launch tweak, which is off by default."
-    },
-    {
-      "file": "scripts/Device Guard/revert-device-guard.ps1",
-      "rule": "vbs-hvci-off",
-      "match": "Set-RegValueSafe -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\CredentialGuard' -Name 'Enabled' -Type 'DWord' -Value 0",
-      "reason": "Restore Default fallback for Credential Guard when no pre-Apply snapshot exists; with a snapshot the saved values are restored instead."
-    },
-    {
-      "file": "scripts/Device Guard/revert-device-guard.ps1",
-      "rule": "vbs-hvci-off",
-      "match": "Set-RegValueSafe -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\SystemGuard' -Name 'Enabled' -Type 'DWord' -Value 0",
-      "reason": "Restore Default for the opt-in System Guard Secure Launch tweak, which is off by default."
-    },
-    {
       "file": "scripts/Exploit Protection/exploit-protection.ps1",
       "rule": "exploit-mitigation-off",
       "match": "Set-ProcessMitigation -Name $exe -Disable ForceRelocateImages -ErrorAction Stop",
       "reason": "Opt-in compatibility exclusion of a fixed list of developer tools (Git, MSYS2, GitHub Desktop) from mandatory ASLR."
-    },
-    {
-      "file": "scripts/Exploit Protection/revert-exploit-protection.ps1",
-      "rule": "exploit-mitigation-off",
-      "match": "Set-ProcessMitigation -System -Disable ForceRelocateImages -ErrorAction Stop",
-      "reason": "Restore Default for system-wide mandatory ASLR, which Windows ships turned off."
-    },
-    {
-      "file": "scripts/Exploit Protection/revert-exploit-protection.ps1",
-      "rule": "exploit-mitigation-off",
-      "match": "try { Set-ProcessMitigation -Name $exe -Disable DisableExtensionPoints, BlockLowLabelImageLoads -ErrorAction Stop }",
-      "reason": "Restore Default for the per-app Office/Acrobat mitigations the Apply side adds; they are off by default."
     },
     {
       "file": "scripts/Network Security/network-security.ps1",
@@ -88,19 +52,7 @@
     {
       "file": "scripts/Windows Update/windows-update.ps1",
       "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseFeatureUpdatesEndTime\" -Value $end",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
-    },
-    {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
       "match": "Set-RegSz -Path $WuPolicy -Name \"PauseFeatureUpdatesStartTime\" -Value $start",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
-    },
-    {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseQualityUpdatesEndTime\" -Value $end",
       "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
     },
     {
@@ -110,16 +62,16 @@
       "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
     },
     {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseUpdatesExpiryTime\" -Value $end",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
+      "file": "scripts/CommonFunctions.ps1",
+      "rule": "exploit-mitigation-off",
+      "match": "'OFF' { Set-ProcessMitigation @mitigationTarget -Disable $m -ErrorAction Stop }",
+      "reason": "Restore Default puts back a mitigation that was explicitly OFF before Apply, as recorded; it never lowers a mitigation that was not recorded as OFF."
     },
     {
-      "file": "scripts/Windows Update/windows-update.ps1",
-      "rule": "windows-update-pause",
-      "match": "Set-RegSz -Path $WuPolicy -Name \"PauseUpdatesStartTime\" -Value $start",
-      "reason": "'Pause Updates (35 days)': High risk, capped at the 35-day Windows maximum, resumes automatically."
+      "file": "scripts/CommonFunctions.ps1",
+      "rule": "exploit-mitigation-off",
+      "match": "Set-ProcessMitigation @mitigationTarget -Remove -Disable $m -ErrorAction Stop",
+      "reason": "Restore Default for a mitigation with no saved value asks for not set (-Remove -Disable) rather than leaving the value Apply wrote, and reports when Windows does not clear it."
     }
   ]
 }

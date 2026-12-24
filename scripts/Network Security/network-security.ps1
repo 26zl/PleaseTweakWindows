@@ -125,12 +125,8 @@ function Set-ImproveNetworkSecurity {
         $netbt = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
         if (Test-Path $netbt) {
             Get-ChildItem -Path $netbt -ErrorAction SilentlyContinue | ForEach-Object {
-                try {
-                    Set-ItemProperty -Path $_.PSPath -Name 'NetbiosOptions' -Type DWord -Value 2 -Force -ErrorAction Stop | Out-Null
-                } catch {
-                    $script:PTWErrorCount++
-                    Write-Warning "[WARN] Failed NetBIOS disable on $($_.PSChildName): $($_.Exception.Message)"
-                }
+                # The helper records the previous value, so Restore Default can put it back per interface.
+                Set-RegDword -Path "$netbt\$($_.PSChildName)" -Name 'NetbiosOptions' -Value 2
             }
         }
     } catch {
@@ -356,6 +352,9 @@ function Set-SmbModernEnforced {
     # Dialect values: 0x0202=2.0.2, 0x0210=2.1, 0x0300=3.0, 0x0302=3.0.2, 0x0311=3.1.1
     Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -Name 'Smb2DialectMin' -Type 'DWord' -Value 0x0311
     Set-RegValueSafe -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' -Name 'Smb2DialectMin' -Type 'DWord' -Value 0x0311
+    # The SMB cmdlets write these values themselves; record what they replace first.
+    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -Targets @{ EncryptData = 1; RejectUnencryptedAccess = 0; RequireSecuritySignature = 1; EnableSecuritySignature = 1 }
+    Register-PTWRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters' -Targets @{ RequireSecuritySignature = 1; EnableSecuritySignature = 1 }
     try {
         Set-SmbServerConfiguration -EncryptData $true -RejectUnencryptedAccess $false -RequireSecuritySignature $true -EnableSecuritySignature $true -Confirm:$false -ErrorAction Stop | Out-Null
         Set-SmbClientConfiguration -RequireSecuritySignature $true -EnableSecuritySignature $true -Confirm:$false -ErrorAction Stop | Out-Null
@@ -384,6 +383,18 @@ function Set-FirewallLoggingEnabled {
     param()
     if (-not $PSCmdlet.ShouldProcess("Windows Firewall", "Enable per-profile logging")) { return }
     Write-Output "[*] Enabling per-profile firewall logging..."
+    try {
+        foreach ($fwp in Get-NetFirewallProfile -Profile Domain,Private,Public -ErrorAction Stop) {
+            # A profile already set like this (by an earlier version) has nothing worth recording; Restore then uses the defaults.
+            if ([string]$fwp.LogAllowed -eq 'True' -and [string]$fwp.LogBlocked -eq 'True' -and [string]$fwp.LogMaxSizeKilobytes -eq '32767') { continue }
+            Save-PTWPreviousState -StateName 'firewall-logging.json' -Key ([string]$fwp.Name) -Data @{
+                LogAllowed = [string]$fwp.LogAllowed; LogBlocked = [string]$fwp.LogBlocked
+                LogFileName = [string]$fwp.LogFileName; LogMaxSizeKilobytes = [string]$fwp.LogMaxSizeKilobytes
+            }
+        }
+    } catch {
+        Write-Warning "The current firewall logging settings could not be read, so Restore Default will use the Windows defaults: $($_.Exception.Message)"
+    }
     try {
         Set-NetFirewallProfile -Profile Domain,Private,Public `
             -LogFileName '%systemroot%\system32\LogFiles\Firewall\pfirewall.log' `

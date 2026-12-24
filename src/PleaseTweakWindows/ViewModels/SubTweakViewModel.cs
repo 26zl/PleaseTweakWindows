@@ -37,6 +37,9 @@ public partial class SubTweakViewModel : ViewModelBase
     // Show the dependency tooltip only while Apply is disabled.
     public string? RequirementMessage => RequirementUnmet ? _model.Requires?.UnmetMessage : null;
 
+    // Screen readers do not read the tooltip of a disabled button, so the reason is part of its help text too.
+    public string? ApplyHelpText => RequirementMessage is { } reason ? $"{reason} {Description}".TrimEnd() : Description;
+
     public SubTweakViewModel(
         SubTweak model,
         string applyScriptPath,
@@ -70,6 +73,7 @@ public partial class SubTweakViewModel : ViewModelBase
         OnPropertyChanged(nameof(RequirementMet));
         OnPropertyChanged(nameof(RequirementUnmet));
         OnPropertyChanged(nameof(RequirementMessage));
+        OnPropertyChanged(nameof(ApplyHelpText));
     }
 
     [RelayCommand]

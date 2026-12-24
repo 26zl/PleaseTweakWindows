@@ -148,6 +148,53 @@ function Get-PtwTweakedServiceName {
     }
 }
 
+# Sets every service Start value listed in a services .reg file through the journaled helpers. Unlike a
+# reg.exe import it skips values that are already set (service keys such as RpcSs refuse writes even when
+# nothing would change) and does not create stub keys for services this Windows does not have.
+function Set-PtwServiceStartFromReg {
+    param([Parameter(Mandatory)][string]$RegPath)
+
+    if (-not (Test-PtwFileChecksum -Path $RegPath)) {
+        Write-Warning "$RegPath failed integrity verification."
+        return $false
+    }
+    $errorsBefore = $script:PTWErrorCount
+    $starts = Get-PtwTweakedServiceStart -RegPath $RegPath
+    foreach ($name in ($starts.Keys | Sort-Object)) {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
+        if (-not (Test-Path -LiteralPath $key)) { continue }
+        $errorsAtService = $script:PTWErrorCount
+        Set-RegValueSafe -Path $key -Name 'Start' -Type 'DWord' -Value $starts[$name]
+        # Windows keeps a few service keys (Wdi*, TrustedInstaller) closed even to administrators; leave those as they are.
+        if ($script:PTWErrorCount -gt $errorsAtService -and $name -match '^(Wdi|TrustedInstaller$)') {
+            $script:PTWErrorCount = $errorsAtService
+            Write-Output "[!] $name is protected by Windows; its start type was left as it is."
+        }
+    }
+    return ($script:PTWErrorCount -eq $errorsBefore)
+}
+
+# The "Start" value each service gets from the tweaked registry file, by service key name.
+function Get-PtwTweakedServiceStart {
+    param([Parameter(Mandatory)][string]$RegPath)
+
+    $prefix = '[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\'
+    $current = $null
+    $starts = @{}
+    foreach ($line in [IO.File]::ReadAllLines($RegPath, [Text.Encoding]::Unicode)) {
+        $trimmed = $line.Trim()
+        if ($trimmed.StartsWith('[')) {
+            $current = $null
+            if ($trimmed.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and $trimmed.EndsWith(']')) {
+                $current = $trimmed.Substring($prefix.Length, $trimmed.Length - $prefix.Length - 1)
+            }
+        } elseif ($current -and $trimmed -match '^"Start"=dword:([0-9a-fA-F]{8})$') {
+            $starts[$current] = [Convert]::ToInt32($Matches[1], 16)
+        }
+    }
+    return $starts
+}
+
 # Appx package names are limited to letters, digits, '.' and '-'; anything else is never embedded
 # into the generated SYSTEM task script.
 function Test-PtwPackageName {
@@ -447,6 +494,16 @@ Get-AppxPackage -AllUsers | ForEach-Object {
             }
             # Apply the protected ACL to existing children without failing on transient locks.
             & icacls.exe "$ptwRoot" /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T /C 2>&1 | Out-Null
+            # The reset above also opened the PowerShell transcript folder to every user; lock it again.
+            $transcriptDir = Join-Path $ptwRoot 'PSTranscripts'
+            $transcriptItem = Get-Item -LiteralPath $transcriptDir -Force -ErrorAction SilentlyContinue
+            if ($transcriptItem -and -not ($transcriptItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                & icacls.exe "$transcriptDir" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" 2>&1 | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Output "[!] Could not lock the PowerShell transcript folder again (icacls exit $LASTEXITCODE)."
+                    $script:PTWErrorCount++
+                }
+            }
             Remove-Item -LiteralPath $persistDir -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Path $persistDir -Force | Out-Null
             Set-Content -Path $persistScript -Value $generated -Encoding UTF8
@@ -512,15 +569,22 @@ Get-AppxPackage -AllUsers | ForEach-Object {
 
     "features-virtualization-disable" {
         Write-Output "[*] Disabling Windows virtualization features..."
-        Disable-OptionalFeaturesSafe -Names $script:PtwVirtualizationFeatures
+        # Features that were already enabled before Apply stay enabled; the rest are turned off.
+        Restore-PTWFeatureState -Names $script:PtwVirtualizationFeatures -Fallback Disable
         Write-Output "[+] SUCCESS: virtualization features disabled (reboot required)"
         Exit-PTW
     }
 
     "reserved-storage-disable" {
         Write-Output "[*] Disabling Windows Reserved Storage (frees the ~7 GB set aside for updates)..."
-        Write-Output "[!] NOTE: Set-ReservedStorageState fails if a feature update is mid-flight; rerun after updates settle. Restore Default re-enables it."
+        Write-Output "[!] NOTE: Set-ReservedStorageState fails if a feature update is mid-flight; rerun after updates settle. Restore Default puts back the state it had before."
         try {
+            try {
+                $before = [string](Get-WindowsReservedStorageState -ErrorAction Stop).ReservedStorageState
+                if ($before -and $before -ne 'Disabled') { Save-PTWPreviousState -StateName 'reserved-storage.json' -Key 'state' -Data @{ State = $before } }
+            } catch {
+                Write-Output "[i] Could not read the current Reserved Storage state ($($_.Exception.Message)); Restore Default will enable it."
+            }
             Set-ReservedStorageState -State Disabled -ErrorAction Stop
             Write-Output "[+] SUCCESS: Reserved Storage disabled"
         } catch {
@@ -533,8 +597,14 @@ Get-AppxPackage -AllUsers | ForEach-Object {
     "reserved-storage-enable" {
         Write-Output "[*] Re-enabling Windows Reserved Storage..."
         try {
-            Set-ReservedStorageState -State Enabled -ErrorAction Stop
-            Write-Output "[+] SUCCESS: Reserved Storage enabled"
+            $savedStorage = @(Get-PTWPreviousState -StateName 'reserved-storage.json') | Select-Object -First 1
+            if ($savedStorage -and [string]$savedStorage.State -eq 'Disabled') {
+                Write-Output "[i] Reserved Storage was already disabled before Apply; leaving it disabled."
+            } else {
+                Set-ReservedStorageState -State Enabled -ErrorAction Stop
+                Write-Output "[+] SUCCESS: Reserved Storage enabled"
+            }
+            Remove-PTWStateItem -StateName 'reserved-storage.json' -Keys @('state')
         } catch {
             Write-Output "[-] ERROR: could not enable Reserved Storage: $($_.Exception.Message)"
             exit 1
@@ -564,8 +634,11 @@ Get-AppxPackage -AllUsers | ForEach-Object {
                 exit 1
             }
             try {
+                $targetStart = Get-PtwTweakedServiceStart -RegPath $regPath
                 $serviceValues = @(Get-PtwTweakedServiceName -RegPath $regPath | Sort-Object -Unique | ForEach-Object {
-                    @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Services\$_"; Name = 'Start' }
+                    $value = @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Services\$_"; Name = 'Start' }
+                    if ($targetStart.ContainsKey($_)) { $value.TargetKind = 'DWord'; $value.TargetValue = $targetStart[$_] }
+                    $value
                 })
                 Save-PTWRegistrySnapshot -StateName $script:PtwServicesStateName -Values $serviceValues
             } catch {
@@ -573,8 +646,8 @@ Get-AppxPackage -AllUsers | ForEach-Object {
                 exit 1
             }
             try {
-                if (-not (Import-RegistryFile -RegFile $regPath)) {
-                    throw 'The service configuration failed integrity verification or reg.exe import.'
+                if (-not (Set-PtwServiceStartFromReg -RegPath $regPath)) {
+                    throw 'The service configuration failed integrity verification or a start type could not be set.'
                 }
                 Start-Sleep -Seconds 2
                 # Treat missing or enabled target services as failures.
@@ -590,7 +663,7 @@ Get-AppxPackage -AllUsers | ForEach-Object {
                 if (Test-PTWState -Name $script:PtwServicesStateName) {
                     Restore-PTWRegistrySnapshot -StateName $script:PtwServicesStateName
                     Write-Output "[+] Rollback applied. Restart to finish restoring the services."
-                } elseif ((Test-Path $defaultRegPath) -and (Import-RegistryFile -RegFile $defaultRegPath)) {
+                } elseif ((Test-Path $defaultRegPath) -and (Set-PtwServiceStartFromReg -RegPath $defaultRegPath)) {
                     Write-Output "[+] Rollback applied with Windows defaults. Restart to finish restoring the services."
                 } else {
                     Write-Output "[-] Rollback FAILED. Services may remain disabled - run 'Restore Default Services'."
@@ -619,8 +692,8 @@ Get-AppxPackage -AllUsers | ForEach-Object {
         Write-Output "[*] No saved service start types found; restoring Windows default start types..."
         $regPath = Join-Path $PSScriptRoot "regs\servicesDefault.reg"
         if (Test-Path $regPath) {
-            if (-not (Import-RegistryFile -RegFile $regPath)) {
-                Write-Output "[-] ERROR: services default import failed integrity verification or reg.exe import."
+            if (-not (Set-PtwServiceStartFromReg -RegPath $regPath)) {
+                Write-Output "[-] ERROR: the default service start types failed integrity verification or could not be set."
                 exit 1
             }
             Start-Sleep -Seconds 2

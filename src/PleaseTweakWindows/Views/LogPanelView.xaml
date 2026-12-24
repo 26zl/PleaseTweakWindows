@@ -38,6 +38,9 @@
                 <ItemsControl.Template>
                     <ControlTemplate TargetType="ItemsControl">
                         <ScrollViewer x:Name="LogScrollViewer"
+                                      Focusable="True"
+                                      IsTabStop="True"
+                                      AutomationProperties.Name="Verbose output, scroll with the arrow keys"
                                       Padding="14"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">

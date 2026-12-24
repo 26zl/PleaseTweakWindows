@@ -51,22 +51,10 @@ function Repair-ClipboardDataDisable {
     if (-not $PSCmdlet.ShouldProcess("cbdhsvc", "Re-enable clipboard service")) { return }
 
     # cbdhsvc is usually Demand/Manual and starts when needed
-    Enable-ServiceSafe -Names @('cbdhsvc') -StartupType 'Manual'
+    # A user-service template has a start type but is never started itself.
+    Enable-ServiceSafe -Names @('cbdhsvc') -StartupType 'Manual' -StartOptional
 
-    # Also handle per-user cbdhsvc_* instances
-    try {
-        Get-Service -Name 'cbdhsvc_*' -ErrorAction SilentlyContinue | ForEach-Object {
-            try {
-                Set-Service -Name $_.Name -StartupType Manual -ErrorAction Stop
-                if ($_.Status -ne 'Running') { Start-Service -Name $_.Name -ErrorAction Stop }
-            } catch {
-                Write-PTWWarning "Failed to reset clipboard service $($_.Name): $($_.Exception.Message)"
-                $script:PTWErrorCount++
-            }
-        }
-    } catch {
-        Write-Verbose "Failed to enumerate per-user clipboard services."
-    }
+    # Per-user cbdhsvc_* instances cannot be reconfigured; Windows creates them from cbdhsvc when needed.
 
     Write-PTWLog "Repair attempted: clipboard services set back to Manual" "SUCCESS"
 }
@@ -117,11 +105,12 @@ function Repair-PowerShellV2Disable {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("Windows Features", "Re-enable PowerShell 2.0 optional features")) { return }
-    Enable-OptionalFeaturesSafe -Names @(
+    # Only features that were enabled before Apply come back; PowerShell 2.0 is not re-enabled without a record.
+    Restore-PTWFeatureState -Names @(
         'MicrosoftWindowsPowerShellV2',
         'MicrosoftWindowsPowerShellV2Root'
-    )
-    Write-PTWLog "Repair attempted: PowerShell 2.0 optional features enabled (where available)" "SUCCESS"
+    ) -Fallback None
+    Write-PTWLog "Repair attempted: PowerShell 2.0 optional features put back to their previous state" "SUCCESS"
 }
 
 function Restore-WcnDisable {
@@ -163,8 +152,7 @@ function Restore-BinaryIntegrityHardening {
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Cryptography\Wintrust\Config' -Name 'EnableCertPaddingCheck'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Microsoft\AMSI' -Name 'FeatureBits'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' -Name 'ProcessCreationIncludeCmdLine_Enabled'
-    & auditpol.exe /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:disable 2>&1 | Out-Null
-    $auditpolRc = $LASTEXITCODE
+    $auditpolRc = Restore-PTWAuditSetting -Subcategory '{0CCE922B-69AE-11D9-BED3-505054503030}'
     if ($auditpolRc -ne 0) {
         Write-PTWWarning "Could not restore the Process Creation audit subcategory (auditpol exit $auditpolRc)"
         $script:PTWErrorCount++
@@ -211,7 +199,17 @@ function Restore-AccountLockoutPolicy {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("System", "Revert account lockout policy")) { return }
-    # Restore the Windows 11 account-lockout defaults.
+    try {
+        if (Restore-PTWAccountLockoutSnapshot) {
+            Write-PTWLog "Restored the account lockout policy that was in place before Apply" "SUCCESS"
+            return
+        }
+    } catch {
+        Write-PTWWarning "The saved account lockout policy is unreadable ($($_.Exception.Message)); it was left unchanged."
+        $script:PTWErrorCount++
+        return
+    }
+    # No record: restore the Windows 11 account-lockout defaults.
     & net.exe accounts /lockoutthreshold:10 /lockoutduration:10 /lockoutwindow:10 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-PTWWarning "Could not restore account lockout policy (net.exe exit $LASTEXITCODE)"
@@ -282,7 +280,9 @@ function Restore-PowerShellAuditLogging {
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\PowerShellCore\ScriptBlockLogging' -Name 'EnableScriptBlockLogging'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging' -Name 'EnableModuleLogging'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames' -Name '*'
-    Remove-RegKeySafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames'
+    $moduleNamesKey = Get-Item -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames' -ErrorAction SilentlyContinue
+    # A value the user had there was just put back: leave the key.
+    if ($moduleNamesKey -and $moduleNamesKey.ValueCount -eq 0) { Remove-RegKeySafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging\ModuleNames' }
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription' -Name 'EnableTranscripting'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription' -Name 'EnableInvocationHeader'
     Remove-RegValueSafe -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription' -Name 'OutputDirectory'
@@ -294,7 +294,15 @@ function Restore-PowerShellAuditLogging {
         if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             cmd /c rmdir "$transcriptDir" 2>&1 | Out-Null
         } elseif ($existing) {
-            Remove-Item -LiteralPath $transcriptDir -Recurse -Force -ErrorAction Stop
+            # This script's own transcript (policy was active when it started) is open and cannot be deleted yet.
+            Get-ChildItem -LiteralPath $transcriptDir -Recurse -Force -File -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $transcriptDir -Recurse -Force -ErrorAction SilentlyContinue
+            $open = @(Get-ChildItem -LiteralPath $transcriptDir -Recurse -Force -File -ErrorAction SilentlyContinue)
+            if ($open.Count -gt 0) {
+                Write-PTWWarning "$($open.Count) transcript file(s) are still open, probably this script's own; delete $transcriptDir later."
+                return
+            }
         }
         if (Test-Path -LiteralPath $transcriptDir) {
             throw 'The transcript directory still exists after deletion.'
@@ -422,7 +430,7 @@ function Invoke-Mode {
     }
 }
 
-Write-PTWLog "Restore Default applies Windows defaults; it does not reconstruct prior custom or organization-managed values." "INFO"
+Write-PTWLog "Restore Default puts back the values Apply recorded; settings without a record go to the Windows default, so prior custom or organization-managed values may not return." "INFO"
 
 if ([string]::IsNullOrWhiteSpace($Action)) {
     Write-PTWLog "No -Action provided; running Mode=$Mode for all security revert actions." "INFO"

@@ -105,7 +105,10 @@ function Restore-UiSyncProviderNotification {
 function Restore-UiHibernation {
     try {
         powercfg -h on | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "powercfg -h on returned $LASTEXITCODE" }
+        Remove-PTWStateItem -StateName 'hibernation.json' -Keys @('hibernate')
     } catch {
+        $script:PTWErrorCount++
         Write-Warning "[WARN] Failed to re-enable hibernation: $($_.Exception.Message)"
     }
 }
@@ -175,15 +178,29 @@ $script:PtwTelemetryTasks = @(
 )
 
 function Restore-TelemetryTasksDisable {
+    # With a record from Apply only the tasks that were enabled before come back; without one, all of them do.
+    $saved = @(Get-PTWPreviousState -StateName 'telemetry-tasks.json')
+    $hasRecord = $saved.Count -gt 0
+    $wasEnabled = @($saved | ForEach-Object { [string]$_.Key })
+    $restored = New-Object System.Collections.Generic.List[string]
     foreach ($t in $script:PtwTelemetryTasks) {
+        $taskKey = "$($t.Path)$($t.Name)"
         try {
             $task = Get-ScheduledTask -TaskPath $t.Path -TaskName $t.Name -ErrorAction SilentlyContinue
-            if ($task) {
-                Enable-ScheduledTask -TaskPath $t.Path -TaskName $t.Name -ErrorAction Stop | Out-Null
+            if (-not $task) { continue }
+            if ($hasRecord -and $wasEnabled -notcontains $taskKey) {
+                Write-Output "  [i] Left $($t.Name) disabled; it was disabled before Apply."
+                continue
             }
+            Enable-ScheduledTask -TaskPath $t.Path -TaskName $t.Name -ErrorAction Stop | Out-Null
+            $restored.Add($taskKey)
         } catch {
-            Write-Verbose "Could not re-enable $($t.Name): $($_.Exception.Message)"
+            Write-Warning "Could not re-enable $($t.Name): $($_.Exception.Message)"
+            $script:PTWErrorCount++
         }
+    }
+    if ($hasRecord -and $script:PTWErrorCount -eq 0) {
+        Remove-PTWStateItem -StateName 'telemetry-tasks.json' -Keys (@($saved | ForEach-Object { [string]$_.Key }))
     }
 }
 

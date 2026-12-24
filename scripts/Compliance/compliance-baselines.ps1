@@ -130,9 +130,16 @@ function Invoke-ProfileRoute {
     $scriptPath = Resolve-ProfileScript -RelativePath $relativeScript
 
     Write-Output "[>] $Direction $routeAction"
-    & $powerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $scriptPath -Action $routeAction 2>&1 |
-        ForEach-Object { Write-Output "$_" }
-    $exitCode = $LASTEXITCODE
+    # Tell the route whether it applies or restores, so a restore puts back the values Apply recorded.
+    $previousKind = $env:PTW_ACTION_KIND
+    $env:PTW_ACTION_KIND = $Direction.ToLowerInvariant()
+    try {
+        & $powerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $scriptPath -Action $routeAction 2>&1 |
+            ForEach-Object { Write-Output "$_" }
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $env:PTW_ACTION_KIND = $previousKind
+    }
     if ($exitCode -ne 0) {
         Write-PTWError "$Direction failed for $routeAction (exit $exitCode)."
         return

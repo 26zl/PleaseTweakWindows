@@ -169,7 +169,7 @@ public class ScriptPayloadTests
         var body = SwitchCase(ReadEmbedded("Debloat/debloat.ps1"), "services-disable");
 
         var save = body.IndexOf("Save-PTWRegistrySnapshot", StringComparison.Ordinal);
-        var import = body.IndexOf("Import-RegistryFile -RegFile $regPath", StringComparison.Ordinal);
+        var import = body.IndexOf("Set-PtwServiceStartFromReg", StringComparison.Ordinal);
 
         save.Should().BeGreaterThanOrEqualTo(0);
         import.Should().BeGreaterThan(save, "the current start types must be saved before the batch changes them");
@@ -255,6 +255,30 @@ public class ScriptPayloadTests
         persist.Should().Contain("Test-PtwPackageName", "only validated package names may be embedded into the SYSTEM task");
         foreach (var prefix in new[] { "'Microsoft.GamingApp'", "'Microsoft.GamingServices'", "'Microsoft.Xbox'" })
             script.Should().Contain(prefix);
+    }
+
+    [Fact]
+    public void AccountLockoutApply_SavesThePreviousPolicyBeforeChangingIt()
+    {
+        var body = FunctionBody(ReadEmbedded("System Security/system-security.ps1"), "Set-AccountLockoutPolicy");
+
+        var save = body.IndexOf("Save-PTWAccountLockoutSnapshot", StringComparison.Ordinal);
+        var write = body.IndexOf("net.exe accounts", StringComparison.Ordinal);
+
+        save.Should().BeGreaterThanOrEqualTo(0);
+        write.Should().BeGreaterThan(save, "the lockout policy must be recorded before Apply changes it");
+    }
+
+    [Fact]
+    public void AccountLockoutRevert_RestoresTheSavedPolicyBeforeFallingBackToTheDefault()
+    {
+        var body = FunctionBody(ReadEmbedded("System Security/revert-system-security.ps1"), "Restore-AccountLockoutPolicy");
+
+        var restore = body.IndexOf("Restore-PTWAccountLockoutSnapshot", StringComparison.Ordinal);
+        var fallback = body.IndexOf("net.exe accounts", StringComparison.Ordinal);
+
+        restore.Should().BeGreaterThanOrEqualTo(0);
+        fallback.Should().BeGreaterThan(restore);
     }
 
     private static string ReadEmbedded(string relativePath)

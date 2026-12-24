@@ -5,11 +5,20 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-    # Bump the Microsoft.Extensions.* packages together so their versions stay aligned.
     groups:
+      # Serilog packages are versioned together.
+      serilog:
+        patterns:
+          - "Serilog*"
+      # Keep the Microsoft.Extensions.* packages aligned.
       microsoft-extensions:
         patterns:
           - "Microsoft.Extensions.*"
+      test-tooling:
+        patterns:
+          - "Microsoft.NET.Test.Sdk"
+          - "coverlet.*"
+          - "xunit*"
     # FluentAssertions 8+ requires a paid Xceed license; this MIT project stays on 7.x.
     ignore:
       - dependency-name: "FluentAssertions"

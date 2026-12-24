@@ -48,11 +48,11 @@ if (Test-Path $commonFunctionsPath) {
 }
 
 function Import-LocalRegistryFile {
-    param([string]$FileName)
+    param([string]$FileName, [switch]$Journal)
     $regPath = Join-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath "regs") -ChildPath $FileName
     if (Test-Path $regPath) {
         # Import the verified registry file with failure-aware reg.exe handling.
-        return (Import-RegistryFile -RegFile $regPath)
+        return (Import-RegistryFile -RegFile $regPath -Journal:$Journal)
     }
     # Write-Warning keeps the message out of the boolean return value.
     Write-Warning "Registry file not found: $regPath"
@@ -66,6 +66,11 @@ $script:ClassicContextMenuKey = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8
 # only value is an empty (Default). Registry-Defaults.reg cannot express this check, so it never
 # deletes whole keys and this function handles the one key Apply creates as its mechanism.
 function Remove-ClassicContextMenuOverride {
+    $others = @(Get-PTWValueOtherUser -Path "$($script:ClassicContextMenuKey)\InprocServer32" -Name '(Default)')
+    if ($others.Count -gt 0) {
+        Write-Host "[i] Kept the classic context menu: still needed by $($others -join ', ')."
+        return
+    }
     $key = Get-Item -LiteralPath $script:ClassicContextMenuKey -ErrorAction SilentlyContinue
     if (-not $key) { return }
     $inproc = Get-Item -LiteralPath "$($script:ClassicContextMenuKey)\InprocServer32" -ErrorAction SilentlyContinue
@@ -169,7 +174,10 @@ switch ($Action.ToLowerInvariant()) {
             if (-not (Test-PowerSchemeExistence -SchemeId $schemeId)) {
                 Invoke-PowerCfg -Arguments @('/duplicatescheme', 'e9a42b02-d5df-448d-aa00-03f14749eb61', $schemeId)
             }
-            if ((Get-ActivePowerSchemeId) -ne $schemeId) {
+            $previousScheme = Get-ActivePowerSchemeId
+            if ($previousScheme -ne $schemeId) {
+                # Restore Default returns to this plan instead of assuming Balanced.
+                if ($previousScheme) { Save-PTWPreviousState -StateName 'power-plan.json' -Key 'active-scheme' -Data @{ Guid = $previousScheme } }
                 Invoke-PowerCfg -Arguments @('/setactive', $schemeId)
             }
         } catch {
@@ -187,10 +195,16 @@ switch ($Action.ToLowerInvariant()) {
         $balancedScheme = '381b4222-f694-41f0-9685-ff5bb260df2e'
         $ptwScheme = '99999999-9999-9999-9999-999999999999'
         try {
-            if (-not (Test-PowerSchemeExistence -SchemeId $balancedScheme)) {
+            $targetScheme = $balancedScheme
+            $savedScheme = @(Get-PTWPreviousState -StateName 'power-plan.json') | Select-Object -First 1
+            if ($savedScheme -and [string]$savedScheme.Guid -ne $ptwScheme -and (Test-PowerSchemeExistence -SchemeId ([string]$savedScheme.Guid))) {
+                $targetScheme = [string]$savedScheme.Guid
+            }
+            if (-not (Test-PowerSchemeExistence -SchemeId $targetScheme)) {
                 throw "The Windows Balanced power plan is missing. Refusing to delete or overwrite custom plans."
             }
-            Invoke-PowerCfg -Arguments @('/setactive', $balancedScheme)
+            Invoke-PowerCfg -Arguments @('/setactive', $targetScheme)
+            Remove-PTWStateItem -StateName 'power-plan.json' -Keys @('active-scheme')
             if (Test-PowerSchemeExistence -SchemeId $ptwScheme) {
                 Invoke-PowerCfg -Arguments @('/delete', $ptwScheme)
             }
@@ -206,6 +220,8 @@ switch ($Action.ToLowerInvariant()) {
     }
 
     "registry-apply" {
+        $script:PcieSub = '501a4d13-42af-4429-9fd1-a8218c268e20'
+        $script:PcieSetting = 'ee12f906-d277-404b-b6da-e5fa1a576df5'
         $markerPath = "HKCU:\Software\PleaseTweakWindows"
         if (Get-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue) {
             Write-Output "[!] Registry tweaks already applied. Skipping to prevent corruption."
@@ -216,9 +232,14 @@ switch ($Action.ToLowerInvariant()) {
         # Snapshot the registry-file section keys as a convenience backup.
         Backup-RegistryPath -Action $Action -Paths (Get-RegOptimizeBackupPath)
         try {
-            Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', 'SUB_PCIE', 'EXPRESS', '0')
+            # PCI Express Link State Power Management off, on AC only as before; a machine without it must not fail the rest.
+            try {
+                Set-PTWPowerSetting -Sub $script:PcieSub -Setting $script:PcieSetting -Value 0 -Source AC
+            } catch {
+                Write-Output "[!] PCIe Link State Power Management could not be set: $($_.Exception.Message)"
+            }
             # Throw on import failure so rollback runs and no applied marker is written.
-            if (-not (Import-LocalRegistryFile -FileName "Registry-Optimize.reg")) {
+            if (-not (Import-LocalRegistryFile -FileName "Registry-Optimize.reg" -Journal)) {
                 throw "Registry-Optimize.reg failed its integrity check or reg.exe import"
             }
 
@@ -228,7 +249,7 @@ switch ($Action.ToLowerInvariant()) {
         } catch {
             Write-Output "[-] ERROR during registry tweaks: $($_.Exception.Message)"
             Write-Output "[!] Attempting rollback with default registry settings..."
-            $rolledBack = Import-LocalRegistryFile -FileName "Registry-Defaults.reg"
+            $rolledBack = Invoke-PTWKeepingSharedValue { Import-LocalRegistryFile -FileName "Registry-Defaults.reg" }
             Remove-ClassicContextMenuOverride
             Remove-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue
             if ($rolledBack) {
@@ -242,18 +263,23 @@ switch ($Action.ToLowerInvariant()) {
     }
 
     "registry-default" {
+        $script:PcieSub = '501a4d13-42af-4429-9fd1-a8218c268e20'
+        $script:PcieSetting = 'ee12f906-d277-404b-b6da-e5fa1a576df5'
         Write-Output "[*] Restoring default registry settings..."
         $markerPath = "HKCU:\Software\PleaseTweakWindows"
         # Same verified-import helper the registry-apply rollback uses for this file.
-        if (Import-LocalRegistryFile -FileName "Registry-Defaults.reg") {
+        if (Invoke-PTWKeepingSharedValue { Import-LocalRegistryFile -FileName "Registry-Defaults.reg" }) {
+            try { Restore-PTWPowerSetting -Sub $script:PcieSub -Setting $script:PcieSetting -Source AC } catch { Write-Output "[!] PCIe Link State Power Management could not be restored: $($_.Exception.Message)"; $script:PTWErrorCount++ }
+            # Values the user had set before Apply replace the documented defaults just imported.
+            Restore-PTWRegFileValue -RegFile (Join-Path $PSScriptRoot 'regs\Registry-Optimize.reg')
             Remove-ClassicContextMenuOverride
             Restore-LegacyChromeUpdateService
             Write-Output "[+] SUCCESS: Default registry settings restored (restart required)"
+            # Clear the marker registry-apply sets so the tweak can be re-applied later.
+            Remove-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue
         } else {
-            Write-Output "[-] ERROR: Registry-Defaults.reg failed its integrity check or reg.exe import"
+            Write-Output "[-] ERROR: Registry-Defaults.reg failed its integrity check or reg.exe import; the applied marker was kept so Restore Default can be retried."
         }
-        # Clear the marker registry-apply sets so the tweak can be re-applied later.
-        Remove-ItemProperty -Path $markerPath -Name "RegistryOptimized" -ErrorAction SilentlyContinue
         Exit-PTW
     }
 
@@ -320,9 +346,7 @@ switch ($Action.ToLowerInvariant()) {
         $usbSub = '2a737441-1930-4402-8d77-b2bebba308a3'
         $usbSetting = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'
         try {
-            Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '0')
-            Invoke-PowerCfg -Arguments @('/setdcvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '0')
-            Invoke-PowerCfg -Arguments @('/setactive', 'SCHEME_CURRENT')
+            Set-PTWPowerSetting -Sub $usbSub -Setting $usbSetting -Value 0
         } catch {
             Write-Output "[-] ERROR: Could not disable USB selective suspend: $($_.Exception.Message)"
             exit 1
@@ -336,9 +360,7 @@ switch ($Action.ToLowerInvariant()) {
         $usbSub = '2a737441-1930-4402-8d77-b2bebba308a3'
         $usbSetting = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'
         try {
-            Invoke-PowerCfg -Arguments @('/setacvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '1')
-            Invoke-PowerCfg -Arguments @('/setdcvalueindex', 'SCHEME_CURRENT', $usbSub, $usbSetting, '1')
-            Invoke-PowerCfg -Arguments @('/setactive', 'SCHEME_CURRENT')
+            Restore-PTWPowerSetting -Sub $usbSub -Setting $usbSetting -DefaultValue 1
         } catch {
             Write-Output "[-] ERROR: Could not restore USB selective suspend: $($_.Exception.Message)"
             exit 1

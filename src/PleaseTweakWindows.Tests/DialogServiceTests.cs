@@ -117,7 +117,7 @@ public class DialogServiceTests
             "security-defender-cfa-enable-revert", "Controlled Folder Access");
 
         warning.Should().Contain("Windows default");
-        warning.Should().Contain("not an exact undo");
+        warning.Should().Contain("recorded");
         warning.Should().Contain("organization-managed");
     }
 

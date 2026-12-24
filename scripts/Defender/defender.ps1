@@ -53,7 +53,7 @@ function Set-DefenderControlledFolderAccessEnabled {
         exit 1
     }
     try {
-        Set-MpPreference -EnableControlledFolderAccess Enabled -ErrorAction Stop
+        Set-PTWMpPreference @{ EnableControlledFolderAccess = 'Enabled' }
         Write-Output "[+] SUCCESS: Controlled Folder Access enabled"
     } catch {
         Write-Warning "[WARN] Set-MpPreference failed: $($_.Exception.Message)"
@@ -71,7 +71,7 @@ function Set-DefenderNetworkProtectionEnabled {
         exit 1
     }
     try {
-        Set-MpPreference -EnableNetworkProtection Enabled -ErrorAction Stop
+        Set-PTWMpPreference @{ EnableNetworkProtection = 'Enabled' }
         Write-Output "[+] SUCCESS: Network Protection enabled"
     } catch {
         Write-Warning "[WARN] Set-MpPreference failed: $($_.Exception.Message)"
@@ -89,7 +89,7 @@ function Set-DefenderPuaEnabled {
         exit 1
     }
     try {
-        Set-MpPreference -PUAProtection Enabled -ErrorAction Stop
+        Set-PTWMpPreference @{ PUAProtection = 'Enabled' }
         Write-Output "[+] SUCCESS: PUA protection enabled"
     } catch {
         Write-Warning "[WARN] Set-MpPreference failed: $($_.Exception.Message)"
@@ -107,11 +107,11 @@ function Set-DefenderCloudTuned {
         exit 1
     }
     try {
-        Set-MpPreference -MAPSReporting Advanced -ErrorAction Stop
-        Set-MpPreference -SubmitSamplesConsent SendSafeSamples -ErrorAction Stop
-        Set-MpPreference -DisableBlockAtFirstSeen $false -ErrorAction Stop
-        Set-MpPreference -CloudBlockLevel High -ErrorAction Stop
-        Set-MpPreference -CloudExtendedTimeout 50 -ErrorAction Stop
+        Set-PTWMpPreference @{ MAPSReporting = 'Advanced' }
+        Set-PTWMpPreference @{ SubmitSamplesConsent = 'SendSafeSamples' }
+        Set-PTWMpPreference @{ DisableBlockAtFirstSeen = $false }
+        Set-PTWMpPreference @{ CloudBlockLevel = 'High' }
+        Set-PTWMpPreference @{ CloudExtendedTimeout = 50 }
         # Verify CloudBlockLevel using both its numeric and named representations.
         $cbl = [string](Get-MpPreference -ErrorAction Stop).CloudBlockLevel
         if ($cbl -ne 'High' -and $cbl -ne '2') {

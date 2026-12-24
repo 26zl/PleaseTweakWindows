@@ -61,6 +61,16 @@ if (Test-Path $commonFunctionsPath) {
     exit 1
 }
 
+# IPv4 DNS of an adapter as the user has it: the servers and whether they are static. A static list is
+# stored in the interface's NameServer value; an empty one means the servers come from DHCP.
+function Get-DnsConfigState {
+    param([Parameter(Mandatory)][string]$AdapterName)
+    $servers = @((Get-DnsClientServerAddress -InterfaceAlias $AdapterName -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses)
+    $guid = (Get-NetAdapter -Name $AdapterName -ErrorAction Stop).InterfaceGuid
+    $nameServer = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -Name NameServer -ErrorAction SilentlyContinue).NameServer
+    [pscustomobject]@{ Servers = $servers; Static = (-not [string]::IsNullOrWhiteSpace([string]$nameServer)) }
+}
+
 function Set-DnsAddress {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param(
@@ -75,6 +85,11 @@ function Set-DnsAddress {
     foreach ($adapter in $adapters) {
         if ($PSCmdlet.ShouldProcess($adapter, "Set DNS servers ($Label)")) {
             try {
+                # Remember the servers the adapter had, unless they already are the ones about to be set.
+                $before = Get-DnsConfigState -AdapterName $adapter
+                if (-not ($before.Static -and (@($before.Servers) -join ',') -eq (@($Addresses) -join ','))) {
+                    Save-PTWPreviousState -StateName 'dns-servers.json' -Key "$adapter|IPv4" -Data @{ Static = [bool]$before.Static; Servers = @($before.Servers) }
+                }
                 Set-DnsClientServerAddress -InterfaceAlias $adapter -ServerAddresses $Addresses -ErrorAction Stop
                 # Readback: confirm the addresses actually took rather than assuming success.
                 $applied = (Get-DnsClientServerAddress -InterfaceAlias $adapter -ErrorAction SilentlyContinue).ServerAddresses
@@ -262,6 +277,10 @@ function Invoke-UiHibernationDisable {
     Write-Output "[*] Disabling hibernation..."
 
     try {
+        $hibernateKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power'
+        $wasOn = [int](Get-ItemProperty -LiteralPath $hibernateKey -Name 'HibernateEnabled' -ErrorAction SilentlyContinue).HibernateEnabled
+        # Recorded only when this changes something; if it was already off, Restore Default uses the default (on).
+        if ($wasOn -eq 1) { Save-PTWPreviousState -StateName 'hibernation.json' -Key 'hibernate' -Data @{ Enabled = $true } }
         powercfg -h off | Out-Null
         if ($LASTEXITCODE -ne 0) {
             $script:PTWErrorCount++
@@ -371,10 +390,14 @@ $script:PtwTelemetryTasks = @(
 
 function Invoke-TelemetryTasksDisable {
     Write-Output "[*] Disabling telemetry / CEIP / feedback scheduled tasks..."
+    # Tasks that are enabled now are recorded, so Restore Default does not enable one that was already off.
     foreach ($t in $script:PtwTelemetryTasks) {
         try {
             $task = Get-ScheduledTask -TaskPath $t.Path -TaskName $t.Name -ErrorAction SilentlyContinue
             if ($task) {
+                if ([string]$task.State -ne 'Disabled') {
+                    Save-PTWPreviousState -StateName 'telemetry-tasks.json' -Key "$($t.Path)$($t.Name)" -Data @{ State = 'Enabled' }
+                }
                 Disable-ScheduledTask -TaskPath $t.Path -TaskName $t.Name -ErrorAction Stop | Out-Null
                 Write-Output "  [OK] Disabled $($t.Path)$($t.Name)"
             }
@@ -611,20 +634,39 @@ switch ($Action.ToLowerInvariant()) {
         if (-not $adapters) {
             Write-Output "[!] No active adapters found."
         }
+        $savedDns = @{}
+        foreach ($item in @(Get-PTWPreviousState -StateName 'dns-servers.json')) { $savedDns[[string]$item.Key] = $item }
+        $restoredDns = New-Object System.Collections.Generic.List[string]
         foreach ($adapter in $adapters) {
             try {
-                Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ResetServerAddresses -ErrorAction Stop
-                Write-Output " [OK] DNS reset to automatic on: $($adapter.Name)"
+                $dnsKey = "$($adapter.Name)|IPv4"
+                $saved = $savedDns[$dnsKey]
+                if ($saved -and $saved.Static -and @($saved.Servers).Count -gt 0) {
+                    Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ServerAddresses @($saved.Servers) -ErrorAction Stop
+                    Write-Output " [OK] DNS put back to your own servers ($(@($saved.Servers) -join ', ')) on: $($adapter.Name)"
+                } else {
+                    # The reset clears both address families, but the app only ever sets IPv4 servers.
+                    $ipv6Key = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$($adapter.InterfaceGuid)"
+                    $ipv6Servers = @([string](Get-ItemProperty -LiteralPath $ipv6Key -Name NameServer -ErrorAction SilentlyContinue).NameServer -split '[,\s]+' | Where-Object { $_ })
+                    Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ResetServerAddresses -ErrorAction Stop
+                    if ($ipv6Servers.Count -gt 0) {
+                        Set-DnsClientServerAddress -InterfaceAlias $adapter.Name -ServerAddresses $ipv6Servers -ErrorAction Stop
+                    }
+                    Write-Output " [OK] DNS reset to automatic on: $($adapter.Name)$(if ($ipv6Servers.Count -gt 0) { ' (your own IPv6 servers were kept)' })"
+                }
+                if ($saved) { $restoredDns.Add($dnsKey) }
             } catch {
-                Write-Output " [WARN] Could not reset DNS on: $($adapter.Name)"
+                Write-Output "[-] Could not reset DNS on $($adapter.Name): $($_.Exception.Message)"
+                $script:PTWErrorCount++
             }
         }
+        if ($restoredDns.Count -gt 0) { Remove-PTWStateItem -StateName 'dns-servers.json' -Keys $restoredDns.ToArray() }
         ipconfig /flushdns | Out-Null
         if ($LASTEXITCODE -ne 0) {
             $script:PTWErrorCount++
             Write-Output "[-] ERROR: ipconfig /flushdns returned $LASTEXITCODE"
         }
-        Write-Output "[+] SUCCESS: DNS reset to automatic"
+        Write-Output "[+] SUCCESS: DNS restored"
         Exit-PTW
     }
 

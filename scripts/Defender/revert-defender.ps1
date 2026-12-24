@@ -39,7 +39,7 @@ function Restore-DefenderControlledFolderAccess {
         return
     }
     try {
-        Set-MpPreference -EnableControlledFolderAccess Disabled -ErrorAction Stop
+        Set-PTWMpPreference @{ EnableControlledFolderAccess = 'Disabled' }
     } catch {
         Write-PTWLog "CFA disable failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -59,7 +59,7 @@ function Restore-DefenderNetworkProtection {
         return
     }
     try {
-        Set-MpPreference -EnableNetworkProtection Disabled -ErrorAction Stop
+        Set-PTWMpPreference @{ EnableNetworkProtection = 'Disabled' }
     } catch {
         Write-PTWLog "Network Protection disable failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -74,7 +74,7 @@ function Restore-DefenderPua {
     if (-not $PSCmdlet.ShouldProcess("Defender", "Restore PUA protection to Windows default")) { return }
     # Restore the Windows 11 default of enabled PUA protection.
     try {
-        Set-MpPreference -PUAProtection Enabled -ErrorAction Stop
+        Set-PTWMpPreference @{ PUAProtection = 'Enabled' }
     } catch {
         Write-PTWLog "PUA restore-to-default failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -104,10 +104,11 @@ function Restore-DefenderCloudTune {
     }
     # Restore shared cloud settings without lowering the default MAPS reporting level.
     try {
-        Set-MpPreference -SubmitSamplesConsent SendSafeSamples -ErrorAction Stop
-        Set-MpPreference -DisableBlockAtFirstSeen $false -ErrorAction Stop
-        Set-MpPreference -CloudBlockLevel Default -ErrorAction Stop
-        Set-MpPreference -CloudExtendedTimeout 0 -ErrorAction Stop
+        Set-PTWMpPreference @{ MAPSReporting = 'Advanced' } -RestoreOnly
+        Set-PTWMpPreference @{ SubmitSamplesConsent = 'SendSafeSamples' }
+        Set-PTWMpPreference @{ DisableBlockAtFirstSeen = $false }
+        Set-PTWMpPreference @{ CloudBlockLevel = 'Default' }
+        Set-PTWMpPreference @{ CloudExtendedTimeout = 0 }
     } catch {
         Write-PTWLog "Defender cloud revert failed: $($_.Exception.Message)" "WARNING"
         $script:PTWErrorCount++
@@ -133,7 +134,7 @@ function Restore-DefenderSandbox {
 # Reverts for the Defender hardening functions.
 
 function Invoke-MpPrefSafe {
-    param([Parameter(Mandatory)][hashtable]$Pref)
+    param([Parameter(Mandatory)][hashtable]$Pref, [switch]$RestoreOnly)
     # Cache the Tamper Protection check before restoring individual preferences.
     if ($null -eq $script:PtwTamperCache) { $script:PtwTamperCache = Test-DefenderTamperProtected }
     if ($script:PtwTamperCache) {
@@ -141,7 +142,7 @@ function Invoke-MpPrefSafe {
         $script:PTWErrorCount++
         return
     }
-    try { Set-MpPreference @Pref -ErrorAction Stop }
+    try { Set-PTWMpPreference -Pref $Pref -RestoreOnly:$RestoreOnly }
     catch {
         Write-PTWLog "Defender revert setting skipped (unsupported on this build): $($Pref.Keys -join ',')" "WARNING"
         $script:PTWErrorCount++
@@ -182,11 +183,19 @@ function Restore-DefenderMaxProtection {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param()
     if (-not $PSCmdlet.ShouldProcess("Microsoft Defender", "Reset max-protection settings to defaults")) { return }
+    # Windows' default for these is what Apply wrote, so they change only when a previous value was recorded.
+    foreach ($name in 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableScriptScanning', 'DisableArchiveScanning',
+        'DisableScanningNetworkFiles', 'DisableEmailScanning', 'DisableRemovableDriveScanning') {
+        Invoke-MpPrefSafe @{ $name = $false } -RestoreOnly
+    }
+    Invoke-MpPrefSafe @{ MAPSReporting = 'Advanced' } -RestoreOnly
     Invoke-MpPrefSafe @{ CloudBlockLevel = 'Default' }
     Invoke-MpPrefSafe @{ CloudExtendedTimeout = 0 }
     Invoke-MpPrefSafe @{ SubmitSamplesConsent = 'SendSafeSamples' }
     Invoke-MpPrefSafe @{ EnableFileHashComputation = $false }
     Invoke-MpPrefSafe @{ SignatureUpdateInterval = 8 }
+    Invoke-MpPrefSafe @{ CheckForSignaturesBeforeRunningScan = $false }
+    Invoke-MpPrefSafe @{ EnableConvertWarnToBlock = $false }
     Invoke-MpPrefSafe @{ LowThreatDefaultAction = 'Clean' }
     Invoke-MpPrefSafe @{ ModerateThreatDefaultAction = 'Quarantine' }
     Invoke-MpPrefSafe @{ HighThreatDefaultAction = 'Quarantine' }
@@ -231,7 +240,7 @@ function Invoke-Mode {
     }
 }
 
-Write-PTWLog "Restore Default applies Windows defaults; it does not reconstruct prior custom or organization-managed values." "INFO"
+Write-PTWLog "Restore Default puts back the values Apply recorded; settings without a record go to the Windows default, so prior custom or organization-managed values may not return." "INFO"
 
 if ([string]::IsNullOrWhiteSpace($Action)) {
     Write-PTWLog "No -Action provided; running Mode=$Mode for all security revert actions." "INFO"

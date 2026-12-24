@@ -57,6 +57,7 @@
                       shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <TextBox x:Name="SearchBox"
                              Style="{StaticResource SearchTextBox}"
+                             AutomationProperties.Name="Search tweaks"
                              Text="{Binding SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                     <TextBlock IsHitTestVisible="False"
                                Text="Search tweaks..."
@@ -164,6 +165,7 @@
                 <TextBlock Grid.Column="1"
                            VerticalAlignment="Center"
                            Foreground="{StaticResource PtwTextPrimaryBrush}"
+                           AutomationProperties.LiveSetting="Polite"
                            FontSize="13">
                     <Run Text="Version " />
                     <Run Text="{Binding UpdateVersion}" />
@@ -174,12 +176,15 @@
                         Style="{StaticResource GhostButton}"
                         Foreground="{StaticResource PtwSuccessBrush}"
                         Command="{Binding OpenUpdateUrlCommand}"
+                        AutomationProperties.Name="Download the update"
                         FontSize="13"
                         Margin="0,0,8,0" />
                 <Button Grid.Column="4"
                         Content="&#x2715;"
                         Style="{StaticResource GhostButton}"
                         Command="{Binding DismissUpdateCommand}"
+                        AutomationProperties.Name="Dismiss the update notice"
+                        ToolTip="Dismiss"
                         FontSize="12"
                         Padding="6,2" />
             </Grid>

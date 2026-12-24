@@ -438,7 +438,7 @@ public class AppPathsTests
         }
     }
 
-    private static void SkipUnlessElevated() =>
+    internal static void SkipUnlessElevated() =>
         Assert.SkipUnless(new AdminChecker().IsRunningAsAdministrator(),
             "Creating a folder owned by Administrators needs an elevated test run, as in CI.");
 

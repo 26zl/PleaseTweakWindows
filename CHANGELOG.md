@@ -11,12 +11,31 @@ the CycloneDX SBOM of each version are published on the
 ### Added
 
 - This changelog.
+- A CI job (`roundtrip`, `tools/Test-RoundTrip.ps1`) that runs every Apply and Restore Default pair on a
+  Windows runner, started like the app starts the scripts (Windows PowerShell 5.1, same arguments and
+  environment), and compares the machine with a snapshot of the registry, Defender preferences, process
+  mitigations, audit policy, lockout policy, DNS, power plan, scheduled tasks, adapter bindings, SMB
+  settings, boot settings and optional features. It checks Apply, Apply twice, Restore, a value the
+  user had set, and a tweak applied by the released version. A setting the runner cannot do is reported
+  as skipped, never as passed. One more shard tests values that two tweaks from different categories
+  write, in both restore orders.
+- `tools/Test-ParameterShadowing.ps1` (a variable that differs only in case from a parameter overwrites
+  it) and `tools/Test-LocaleParsers.ps1` (the powercfg and auditpol parsers on English and Norwegian
+  output) run in the script validation job.
+- `PTW_ACTION_PAIR`: the app tells a script which toggle it belongs to. A recorded value lists the
+  toggles that use it, so Restore Default of one toggle leaves a value another applied toggle still
+  needs (and says so in the output); the original returns when the last one is restored. Customize
+  toggles always restore their own value, since their text promises a concrete result.
 
 ### Changed
 
 - Microsoft.Extensions.DependencyInjection, Microsoft.Extensions.Logging and
   Microsoft.Extensions.Logging.Abstractions 10.0.10 → 11.0.0 (app and test project).
 - Serilog 4.4.0 → 4.4.1 and Serilog.Extensions.Logging 10.0.0 → 11.0.0.
+- Serilog 4.4.1 → 4.4.2, Serilog.Sinks.File 7.0.0 → 8.0.0, Serilog.Sinks.Console 6.1.1 → 6.1.2,
+  Serilog.Extensions.Logging 11.0.0 → 11.0.1, Microsoft.Extensions.* 11.0.0 → 11.0.1 and
+  Microsoft.NET.Test.Sdk 18.12.0 → 18.13.0, with both `packages.lock.json` files regenerated together.
+  Dependabot now groups the Serilog packages and the test tooling.
 - Test tooling: xunit.v3 3.2.2 → 4.0.3, xunit.runner.visualstudio 3.1.5 → 4.0.1,
   Microsoft.NET.Test.Sdk 18.8.1 → 18.12.0, Moq 4.20.72 → 4.21.0; coverage is collected with
   coverlet.MTP 10.1.0 (was coverlet.collector 10.0.1) for the Microsoft.Testing.Platform runner.
@@ -32,6 +51,69 @@ the CycloneDX SBOM of each version are published on the
 
 ### Fixed
 
+- `Restore-PTWMitigationState` overwrote its `[string]$Target` parameter with `$target`, so a Restore
+  of exploit protection never used the program it was given.
+- Registry batches (`reg import`) in Debloat, Performance and Gaming record the values they replace and
+  Restore Default puts them back; service start types come from the service key, so Restore of
+  "Disable Unnecessary Services" and the Windows Update modes no longer write fixed values.
+- USB selective suspend and PCI Express Link State Power Management (AC only, as before) are recorded per
+  power plan, with AC and DC separately. The PCIe call used names powercfg does not know, so it never took
+  effect.
+- Process Creation auditing records the subcategory it had (read by number from `auditpol /backup`, so
+  the Windows language does not matter) and Restore puts that back instead of writing `success:disable`.
+- Windows Update "Default" removes `NoAutoUpdate`, `AUOptions` and every `Pause*` value, drops the app's
+  own deferral values, and never sets an update service back to Disabled, even when an older version
+  (which kept no record) wrote them and a newer mode recorded them as "previous". Pause Updates writes
+  the documented `yyyy-MM-dd` start dates only. Whether Windows honours the pause was not verified on a
+  runner.
+- A write that fails after its previous value was recorded drops the record, so Restore Default does not
+  try the same write again and report an error.
+- Optimize Registry's Restore Default no longer overwrites values that another applied tweak uses
+  (Registry-Defaults.reg is imported, then the values other tweaks need are written back).
+- Restore Default puts back what was there before Apply. The first Apply records, in the
+  administrator-only state folder, whether each registry value existed and its type and data; Restore
+  Default writes exactly that back (or deletes a value or key that Apply created), a second Apply never
+  replaces the record, and without a record the old documented defaults are used as before. The
+  same is done for optional Windows features, Windows capabilities, telemetry scheduled tasks,
+  hibernation, the active power plan, Reserved Storage, network adapter bindings and the
+  SMB signing/encryption settings. The app tells the script which direction it runs in with
+  `PTW_ACTION_KIND`.
+- A previous value is recorded only when Apply really changes something. A tweak applied by an older
+  version (no journal) and applied again used to store the tweaked value as "previous", so Restore Default
+  wrote it back and reported success. Values, features, tasks, hibernation, Reserved Storage, adapter
+  bindings, network categories, the lockout policy, the audit snapshot, Device Guard snapshots and the
+  service snapshot are now skipped when they already match the tweak; Restore Default then uses the
+  documented default.
+- Restore Default for exploit protection puts back the registry values `Set-ProcessMitigation` wrote
+  (system: `Session Manager\kernel`, per program: Image File Execution Options) as they were. The
+  cmdlet cannot return a mitigation to "not set" (`-Remove -Disable` only prints `C000000D`), so the old
+  Restore reported success and changed nothing. Without a record (applied by an older version) the
+  script says when a mitigation stays on or off.
+- Defender preferences changed by Apply are recorded and put back; the documented defaults are used only
+  without a record. DNS servers are recorded per adapter (static or DHCP) and put back by "Restore previous
+  DNS", which also keeps IPv6 servers the user set (the app only sets IPv4 servers, but the reset cleared both).
+- Restore Default for Credential Guard and Secure Launch removes the values when nothing was recorded,
+  instead of writing 0, which would switch them off where Windows enables them by default. The
+  PowerShell 2.0 feature is not re-enabled without a record.
+- System cleanup no longer follows junctions or symbolic links in the temp folders when deleting.
+- Persistent bloatware removal locks the PowerShell transcript folder again after resetting the ACLs.
+- A banner tells the user when the app runs as a different account than the signed-in user, since
+  per-user (HKCU) tweaks then change the other account's profile.
+- Smart network optimization keeps one merged restore record, so a second Apply can no longer replace
+  the original adapter settings with its own result.
+- NetBIOS over TCP/IP is set through the registry helpers, so it is journaled and reverted.
+- Restore Default for Defender also resets `CheckForSignaturesBeforeRunningScan` and
+  `EnableConvertWarnToBlock`, which Apply changed but Restore never did.
+- Restore steps that failed in the network, privacy and hibernation reverts were logged only at
+  verbose level, so the UI reported success; they now count as errors.
+- Accessibility: the search box, the update banner buttons and each tweak's progress spinner have
+  screen reader names, the update notice is a polite live region, the log can be scrolled with
+  the keyboard, and the help text of a disabled Apply button says which setting it needs first.
+- Restore Default for the account lockout policy puts back the threshold, duration and window that
+  were set before Apply (read with `secedit`, so the Windows display language does not matter) instead
+  of always writing 10/10/10. Without a saved record it still falls back to those defaults.
+- Restore Default for firewall logging puts back the logging settings each profile had before Apply
+  (including "not configured") instead of always clearing them.
 - LSA protection and Credential Guard are enabled without the UEFI lock, so Restore Default can
   actually undo them (#47).
 - Restoring network security rebuilds the Workstation service dependency list from the drivers
@@ -69,6 +151,12 @@ the CycloneDX SBOM of each version are published on the
   accounts, if one of them put a link in it or anything outside `logs` and `state`: Debloat runs a
   SYSTEM task from that folder and resets every ACL below it. A link that an earlier version locked
   in with the folder sets it aside as well.
+- The scripts are extracted to `%PROGRAMDATA%\PleaseTweakWindows.scripts-<id>`, which only administrators
+  and SYSTEM can change, instead of `%TEMP%`. A process without elevation can rename any folder in the
+  user's temp folder and put another one in its place; the app checks the script it starts, but not the
+  files that script loads (`CommonFunctions.ps1`, `.reg` files), and all of them run as administrator. A
+  folder left by a crash is removed at the next start, and System Cleanup now also removes the
+  `pleasetweakwindows-scripts-*` folders that older versions left in `%TEMP%`.
 - App log timestamps show milliseconds instead of a literal `SSS`.
 
 ## [2.2.0] - 2026-07-17

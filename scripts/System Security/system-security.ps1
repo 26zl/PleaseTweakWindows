@@ -192,6 +192,7 @@ function Set-BinaryIntegrityHardening {
     Set-RegDword -Path 'HKLM:\SOFTWARE\Microsoft\AMSI' -Name 'FeatureBits' -Value 2
     # Enable command-line capture and the Process Creation audit subcategory.
     Set-RegDword -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' -Name 'ProcessCreationIncludeCmdLine_Enabled' -Value 1
+    Save-PTWAuditSetting -Subcategory '{0CCE922B-69AE-11D9-BED3-505054503030}'
     & auditpol.exe /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable 2>&1 | Out-Null
     $auditpolRc = $LASTEXITCODE
     if ($auditpolRc -ne 0) {
@@ -250,6 +251,13 @@ function Set-AccountLockoutPolicy {
     if (-not $PSCmdlet.ShouldProcess("System", "Apply account lockout policy")) { return }
     Write-Output "[*] Applying account lockout policy (3 bad attempts, 15-minute lockout + window)..."
     Write-Output "[!] WARNING: after 3 failed sign-ins an account (including a local admin) is locked for 15 minutes. Mistyping your password repeatedly will lock you out temporarily."
+    try {
+        Save-PTWAccountLockoutSnapshot -TargetThreshold 3 -TargetDuration 15 -TargetWindow 15
+    } catch {
+        Write-Output "[-] ERROR: could not save the current lockout policy ($($_.Exception.Message)); refusing to change it without a precise rollback"
+        $script:PTWErrorCount++
+        return
+    }
     # Threshold 3 satisfies both DISA STIG WN11-AC-000010 (<=3) and CIS L1 (<=5).
     & net.exe accounts /lockoutthreshold:3 /lockoutduration:15 /lockoutwindow:15 2>&1 | Out-Null
     $netRc = $LASTEXITCODE
@@ -359,6 +367,18 @@ function Set-AdvancedAuditPolicy {
         & auditpol.exe /backup /file:"$auditBackup" 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {
             Write-Output "[*] Saved audit-policy snapshot for a precise restore: $auditBackup"
+            # Already exactly what this tweak sets (applied by an older version): the snapshot would hold the
+            # tweaked policy, so drop it and let Restore Default use the Windows baseline.
+            try {
+                $rows = @(Import-Csv -LiteralPath $auditBackup -Header 'Machine', 'Target', 'Subcategory', 'Guid', 'Inclusion', 'Exclusion', 'Value' | Select-Object -Skip 1)
+                $setBoth = @($rows | Where-Object { $_.Guid -in $script:PtwAuditSubcategories -and [string]$_.Value -eq '3' }).Count
+                $legacyOff = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -Name 'SCENoApplyLegacyAuditPolicy' -ErrorAction SilentlyContinue).SCENoApplyLegacyAuditPolicy
+                if ($setBoth -eq $script:PtwAuditSubcategories.Count -and $legacyOff -eq 1) {
+                    Remove-Item -LiteralPath $auditBackup -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+                Write-Verbose "Could not compare the audit snapshot with the tweak: $($_.Exception.Message)"
+            }
         } else {
             Write-Output "[-] ERROR: could not save the current audit policy; refusing to apply a change without a precise rollback"
             $script:PTWErrorCount++

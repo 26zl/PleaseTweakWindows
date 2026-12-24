@@ -16,6 +16,7 @@ internal static class AppPaths
     public const string ProductName = "PleaseTweakWindows";
     private const string LogsFolder = "logs";
     private const string StateFolder = "state";
+    private const string ScriptsFolderPrefix = ProductName + ".scripts-";
 
     // Tests redirect logs to a temporary folder so a test run never writes to the application's log folders.
     // The application itself never sets this.
@@ -147,6 +148,28 @@ internal static class AppPaths
         return GetAdminOnlyDirectory(Path.Combine(productDirectory, StateFolder), IsAdminTree, reader: null,
             setAsideAs: NextToProduct(commonAppData, StateFolder));
     }
+
+    // The extracted scripts run as administrator, so no other account may change, rename or replace them. The user's
+    // temp folder will not do: the user may rename any folder in it and put another in its place, whatever ACL that
+    // folder has. It lies next to the product folder, because Debloat resets every ACL below that one.
+    internal static string CreateScriptsDirectory(string commonAppData)
+    {
+        if (string.IsNullOrWhiteSpace(commonAppData))
+            throw new InvalidOperationException("Could not resolve the system ProgramData directory.");
+        using var identity = WindowsIdentity.GetCurrent();
+        var path = Path.Combine(commonAppData, ScriptsFolderPrefix + Guid.NewGuid().ToString("N"));
+        CreateAdminOnlySecurity(identity.User).CreateDirectory(path);
+        // Creation succeeds without a word when something was there already, so check what is there now.
+        if (!IsAdminOnlyDirectory(path))
+            throw new InvalidOperationException(
+                $"Refusing to use {path}: an account other than Administrators or SYSTEM may change it.");
+        return path;
+    }
+
+    internal static string[] GetScriptsDirectories(string commonAppData) =>
+        Directory.GetDirectories(commonAppData, ScriptsFolderPrefix + "*");
+
+    internal static bool IsAdminOnlyDirectory(string path) => HasSecurity(path, IsAdminOnly);
 
     // Scripts run on their own create this folder with the ProgramData ACL, which lets users add entries but not
     // remove them. Debloat runs a SYSTEM task from it and resets every ACL below it, so such a folder is locked in
