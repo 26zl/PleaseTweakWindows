@@ -1112,7 +1112,7 @@ if ($Cross) {
         }
     }
 }
-$toTest = @($overlaps)
+$toTest = $overlaps.ToArray()
 if ($Cross -and $Part -match '^(\d+)/(\d+)$') {
     $pn = [int]$Matches[1]; $pm = [int]$Matches[2]
     $toTest = @(for ($i = 0; $i -lt $overlaps.Count; $i++) { if (($i % $pm) -eq ($pn - 1)) { $overlaps[$i] } })

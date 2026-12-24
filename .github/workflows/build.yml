@@ -243,6 +243,10 @@ jobs:
         run: ./tools/Test-LocaleParsers.ps1
         shell: pwsh
 
+      - name: Verify the DNS choices pass over adapters without IPv4
+        run: ./tools/Test-DnsAdapters.ps1
+        shell: pwsh
+
   functional-testing:
     name: Functional Testing
     runs-on: windows-latest

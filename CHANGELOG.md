@@ -51,6 +51,10 @@ the CycloneDX SBOM of each version are published on the
 
 ### Fixed
 
+- The DNS choices, DoH and their Restore Default pass over a network adapter that is up but does not use
+  IPv4 (a member of a network bridge, or the port behind a Hyper-V switch). They used to set DNS on the
+  other adapters and then report that the tweak had failed. It is still an error if no active adapter
+  uses IPv4.
 - `Restore-PTWMitigationState` overwrote its `[string]$Target` parameter with `$target`, so a Restore
   of exploit protection never used the program it was given.
 - Registry batches (`reg import`) in Debloat, Performance and Gaming record the values they replace and
