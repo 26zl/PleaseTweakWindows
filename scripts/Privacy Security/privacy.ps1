@@ -71,6 +71,19 @@ function Get-DnsConfigState {
     [pscustomobject]@{ Servers = $servers; Static = (-not [string]::IsNullOrWhiteSpace([string]$nameServer)) }
 }
 
+# An adapter can be up without TCP/IPv4: a member of a bridge or a team, or the port behind a Hyper-V switch.
+# Windows has no IPv4 DNS entry for it, so there is nothing to set or restore there.
+function Test-AdapterHasIPv4 {
+    param([Parameter(Mandatory)][string]$AdapterName)
+    try {
+        $null = Get-DnsClientServerAddress -InterfaceAlias $AdapterName -AddressFamily IPv4 -ErrorAction Stop
+        return $true
+    } catch {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return $false }
+        throw
+    }
+}
+
 function Set-DnsAddress {
     [CmdletBinding(SupportsShouldProcess=$true)]
     param(
@@ -82,9 +95,15 @@ function Set-DnsAddress {
         Write-Output 'No active adapters found.'
         return
     }
+    $skipped = 0
     foreach ($adapter in $adapters) {
         if ($PSCmdlet.ShouldProcess($adapter, "Set DNS servers ($Label)")) {
             try {
+                if (-not (Test-AdapterHasIPv4 -AdapterName $adapter)) {
+                    Write-Output "[i] [$Label] Skipped ${adapter}: it does not use IPv4"
+                    $skipped++
+                    continue
+                }
                 # Remember the servers the adapter had, unless they already are the ones about to be set.
                 $before = Get-DnsConfigState -AdapterName $adapter
                 if (-not ($before.Static -and (@($before.Servers) -join ',') -eq (@($Addresses) -join ','))) {
@@ -105,6 +124,10 @@ function Set-DnsAddress {
                 $script:PTWErrorCount++
             }
         }
+    }
+    if ($skipped -eq @($adapters).Count) {
+        Write-Output "[-] [$Label] No active adapter uses IPv4, so no DNS servers were set"
+        $script:PTWErrorCount++
     }
 }
 
@@ -639,6 +662,10 @@ switch ($Action.ToLowerInvariant()) {
         $restoredDns = New-Object System.Collections.Generic.List[string]
         foreach ($adapter in $adapters) {
             try {
+                if (-not (Test-AdapterHasIPv4 -AdapterName $adapter.Name)) {
+                    Write-Output " [i] Skipped $($adapter.Name): it does not use IPv4"
+                    continue
+                }
                 $dnsKey = "$($adapter.Name)|IPv4"
                 $saved = $savedDns[$dnsKey]
                 if ($saved -and $saved.Static -and @($saved.Servers).Count -gt 0) {
